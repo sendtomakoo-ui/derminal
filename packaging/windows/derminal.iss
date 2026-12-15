@@ -34,7 +34,7 @@ WizardStyle=modern
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
-Name: "starthost"; Description: "Start DERMINAL host at login"; Flags: unchecked
+Name: "starthost"; Description: "Start the DERMINAL host when I sign in"; Flags: unchecked
 
 [Files]
 Source: "{#StagingDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -50,13 +50,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\host\derminal-host.exe"; Parameters: "--shutdown"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ShutdownDerminalHost"
 
 [Messages]
-ConfirmUninstall=Are you sure you want to remove %1?%n%nDERMINAL user data, including paired devices and metadata, will be retained.
+ConfirmUninstall=Remove %1?%n%nUninstalling does not delete your DERMINAL data, including device pairings and metadata.
 
 [Code]
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then
     WizardForm.FinishedLabel.Caption :=
-      'DERMINAL has been installed. Uninstalling it will retain user data, including paired devices and metadata, in ' +
-      ExpandConstant('{localappdata}\DERMINAL') + '.';
+      'Setup is complete. If you uninstall DERMINAL, your data stays in ' +
+      ExpandConstant('{localappdata}\DERMINAL') + '. This includes device pairings and metadata.';
 end;

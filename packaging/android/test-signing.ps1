@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
-# Use a disposable profile so tests never touch the real release key.
+# Use a temporary profile to keep test files separate from the release key.
 $helper = Join-Path $PSScriptRoot 'Initialize-ReleaseSigning.ps1'
 if (-not (Test-Path -LiteralPath $helper)) {
-    throw 'Signing helper is missing; a release key cannot be initialized.'
+    throw 'The test cannot create a release key without the signing script.'
 }
 
 $originalProfile = $env:USERPROFILE
@@ -41,16 +41,16 @@ try {
     $null = & $helper
     if ((Get-FileHash -LiteralPath $keystore -Algorithm SHA256).Hash -ne $keystoreHash -or
         (Get-FileHash -LiteralPath $properties -Algorithm SHA256).Hash -ne $propertiesHash) {
-        throw 'Re-running signing initialization changed existing key material.'
+        throw 'The second run changed the keystore or the signing properties.'
     }
 
     Remove-Item -LiteralPath $properties
     $failed = $false
     try { $null = & $helper } catch { $failed = $true }
     if (-not $failed -or (Get-FileHash -LiteralPath $keystore -Algorithm SHA256).Hash -ne $keystoreHash) {
-        throw 'An incomplete signing setup must fail without replacing the keystore.'
+        throw 'The signing script must stop without changing the keystore if the properties file is missing.'
     }
-    Write-Output 'PASS: key creation, permissions, idempotence, and incomplete-setup protection.'
+    Write-Output 'Signing checks passed. Only the current user has access to the new files. A second run left both files unchanged. Without the properties file, the script stopped and kept the keystore.'
 } finally {
     $env:USERPROFILE = $originalProfile
     Remove-Item -LiteralPath $testProfile -Recurse -Force -ErrorAction SilentlyContinue

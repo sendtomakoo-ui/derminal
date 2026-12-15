@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Installs the build toolchain DERMINAL needs into Z:/DEVTOOLS (no admin, no PATH edits).
-# Flutter stable, Android cmdline-tools + SDK packages, Inno Setup 6 (per-user).
+# Install stable Flutter and the Android SDK in Z:/DEVTOOLS. Install Inno Setup 6 for the current user.
+# Setup needs no admin rights and does not change PATH.
 set -euo pipefail
 T="Z:/DEVTOOLS"
 mkdir -p "$T/dl"
 cd "$T/dl"
 
 if [ ! -x "$T/flutter/bin/flutter.bat" ]; then
-  echo "== flutter: resolving current stable"
+  echo "Setup will download the current stable Flutter release."
   curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json -o releases.json
   ARCHIVE=$(python -I -c "import json;d=json.load(open('releases.json'));h=d['current_release']['stable'];print(next(r['archive'] for r in d['releases'] if r['hash']==h))")
   echo "   $ARCHIVE"
@@ -16,7 +16,7 @@ if [ ! -x "$T/flutter/bin/flutter.bat" ]; then
 fi
 
 if [ ! -d "$T/android-sdk/cmdline-tools/latest" ]; then
-  echo "== android cmdline-tools: resolving latest"
+  echo "Setup will download the latest Android command-line tools."
   curl -fsSL https://dl.google.com/android/repository/repository2-3.xml -o repo.xml
   URL=$(python -I -c "
 import re
@@ -32,20 +32,20 @@ fi
 
 export ANDROID_HOME="$T/android-sdk"
 SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat"
-echo "== android packages"
+echo "Setup will install the Android SDK packages."
 yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
 "$SDKM" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" "build-tools;36.0.0" "platforms;android-35" "build-tools;35.0.0"
 
 if [ ! -x "$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" ]; then
-  echo "== inno setup"
+  echo "The Inno Setup installer will run for the current user."
   curl -fSL https://jrsoftware.org/download.php/is.exe -o innosetup.exe
-  ./innosetup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /SP- || echo "inno install exit $?"
+  ./innosetup.exe /VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /NORESTART /SP- || echo "The Inno Setup installer exited with code $?."
 fi
 
-echo "== flutter config"
+echo "Setup will configure Flutter to use the Android SDK."
 F="$T/flutter/bin/flutter.bat"
 "$F" config --android-sdk "$ANDROID_HOME" --no-analytics
 "$F" --disable-analytics || true
 yes | "$F" doctor --android-licenses > /dev/null || true
 "$F" doctor -v
-echo "== DONE"
+echo "Toolchain setup finished."

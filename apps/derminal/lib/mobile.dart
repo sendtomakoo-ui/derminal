@@ -61,13 +61,14 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
           child: app.status == LinkStatus.loading
               ? const EmptyWorkspace(
                   title: 'Opening DERMINAL',
-                  message: 'Reading your saved preferences.',
+                  message: 'DERMINAL is loading your preferences.',
                   icon: Icons.hourglass_empty,
                 )
               : app.pairing
               ? EmptyWorkspace(
-                  title: 'Pairing with the PC',
-                  message: app.pairProgress ?? 'Waiting for the host.',
+                  title: 'Pairing with the host',
+                  message:
+                      app.pairProgress ?? 'DERMINAL is waiting for the host.',
                   icon: Icons.phonelink_setup,
                   action: OutlinedButton(
                     onPressed: app.cancelPair,
@@ -75,13 +76,13 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                   ),
                 )
               : EmptyWorkspace(
-                  title: 'Pair with your PC',
-                  message: 'Connect this phone and your PC to Tailscale. In DERMINAL on the PC, open Pair a phone.',
+                  title: 'Pair this device',
+                  message: 'Connect this device and your PC to the same Tailscale network. On the PC, choose "Pair a device" in DERMINAL.',
                   icon: Icons.phonelink,
                   action: FilledButton.icon(
                     onPressed: _scan,
                     icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('Scan pairing QR'),
+                    label: const Text('Scan QR code'),
                   ),
                 ),
         ),
@@ -215,13 +216,13 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
               child: app.sessions.isEmpty
                   ? EmptyWorkspace(
                       title: app.gotSessions
-                          ? 'No sessions yet'
+                          ? 'No sessions'
                           : 'Waiting for sessions',
                       message: app.gotSessions
                           ? app.readOnly
-                                ? 'Sessions started on the PC will appear here.'
-                                : 'Start a session in an approved folder or resume a conversation.'
-                          : 'Sessions appear when the Windows host connects.',
+                                ? 'Sessions you start on your PC appear here.'
+                                : 'Start a session in an approved folder or resume a saved conversation.'
+                          : 'Sessions appear when this device connects to the host.',
                       icon: Icons.terminal,
                     )
                   : SessionList(app: app),
@@ -263,7 +264,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                 if (retry)
                   TextButton(
                     onPressed: app.retryNow,
-                    child: const Text('Reconnect now'),
+                    child: const Text('Reconnect'),
                   ),
               ],
             ),
@@ -303,7 +304,7 @@ class _LockedWorkspaceState extends State<LockedWorkspace> {
     body: SafeArea(
       child: EmptyWorkspace(
         title: 'DERMINAL is locked',
-        message: 'Verify your identity to show sessions.',
+        message: 'Verify your identity to see your sessions.',
         icon: Icons.lock_outline,
         action: FilledButton.icon(
           onPressed: _verifying ? null : _unlock,
@@ -341,7 +342,7 @@ class _ScannerState extends State<_Scanner> {
       } on FormatException {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Scan a pairing QR from DERMINAL on the PC.'),
+            content: Text('Scan the QR code in DERMINAL on your PC.'),
           ),
         );
         continue;
@@ -358,7 +359,7 @@ class _ScannerState extends State<_Scanner> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Scan pairing QR')),
+    appBar: AppBar(title: const Text('Scan QR code')),
     body: SafeArea(
       top: false,
       child: Column(
@@ -369,7 +370,7 @@ class _ScannerState extends State<_Scanner> {
               controller: _name,
               maxLength: 48,
               decoration: const InputDecoration(
-                labelText: 'Phone name on the PC',
+                labelText: 'Device name on your PC',
                 hintText: 'Android phone',
                 counterText: '',
               ),
@@ -382,7 +383,7 @@ class _ScannerState extends State<_Scanner> {
               tapToFocus: true,
               errorBuilder: (context, error) => const EmptyWorkspace(
                 title: 'Camera unavailable',
-                message: 'Allow DERMINAL to use the camera in Android settings, then reopen the scanner.',
+                message: 'Allow camera access for DERMINAL in Android settings. Reopen the scanner.',
                 icon: Icons.no_photography_outlined,
               ),
               overlayBuilder: (context, constraints) {

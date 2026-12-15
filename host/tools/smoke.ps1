@@ -71,7 +71,7 @@ function Wait-Frame([scriptblock] $Match, [int] $Seconds = 15) {
         if ($found.Count -ne 0) { return $found[0] }
         Read-Frame ([Math]::Max(100, [int](1000 * ($Seconds - $clock.Elapsed.TotalSeconds))))
     }
-    throw 'Expected protocol response was not received.'
+    throw 'The test timed out waiting for the expected host response.'
 }
 
 function Descendants([int] $ParentPid) {
@@ -97,12 +97,12 @@ try {
     $launch.UseShellExecute = $false
     $launch.RedirectStandardOutput = $true
     $launch.RedirectStandardError = $true
-    # This harness is itself launched from Claude Code. Its recursion marker is not part of an ordinary desktop launch.
+    # Remove CLAUDECODE so the host starts as it would from the desktop.
     $launch.EnvironmentVariables.Remove('CLAUDECODE')
     if ($TraceHooks) {
         $shim = Join-Path $scratch 'trace'
         $null = New-Item -ItemType Directory -Path $shim
-        # Invoke the installed CLI, adding only its diagnostic flag. Never print the debug log or hook payloads.
+        # Run the installed CLI with hook tracing. Keep the debug log and hook payloads out of the test output.
         $cmd = "@`"$claudeExe`" --debug hooks --debug-file `"$trace`" %*`r`n"
         [IO.File]::WriteAllText((Join-Path $shim 'claude.cmd'), $cmd, [Text.Encoding]::ASCII)
         $launch.EnvironmentVariables['PATH'] = "$shim;$env:PATH"
@@ -120,7 +120,7 @@ try {
     if ($rules.Count -eq 0 -or @($rules | Where-Object { $_.IdentityReference -ne $userSid }).Count -ne 0) {
         throw 'host.json access rules are not limited to the current user.'
     }
-    Write-Output 'Passed: host.json ACL contains only the current Windows user.'
+    Write-Output 'Only the current Windows user has an entry in the host.json ACL.'
     $address = Get-Content -LiteralPath $endpoint -Raw | ConvertFrom-Json
     $tokenBytes = [Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($address.token), $null,
         [Security.Cryptography.DataProtectionScope]::CurrentUser)
@@ -132,7 +132,7 @@ try {
     } finally { $timeout.Dispose() }
     Send-Frame @{t='local_auth'; token=[Text.Encoding]::UTF8.GetString($tokenBytes)}
     $null = Wait-Frame { $_.t -eq 'auth_ok' -and $_.deviceId -eq 'local' }
-    Write-Output 'Passed: published host local_auth over loopback.'
+    Write-Output 'The published host accepted local_auth over loopback.'
 
     $launchId = [guid]::NewGuid().ToString('D')
     Send-Frame @{t='create'; id=$launchId; cwd=$workspace; title='DERMINAL smoke'}
@@ -142,19 +142,19 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     while ($outputCount -eq 0 -and $clock.Elapsed.TotalSeconds -lt 8) { Read-Frame 8000 }
     if ($outputCount -eq 0) { throw 'Claude produced no terminal output.' }
-    Write-Output "Passed: real ConPTY output ($outputCount bytes) and SessionStart -> running."
+    Write-Output "The host reported running after SessionStart. ConPTY returned $outputCount bytes."
 
     $children = @(Descendants $process.Id | Where-Object { $_.Name -in @('claude.exe','conhost.exe','OpenConsole.exe','cmd.exe') })
     $claudeCount = @($children | Where-Object Name -eq claude.exe).Count
     $consoleCount = @($children | Where-Object Name -in @('conhost.exe','OpenConsole.exe')).Count
-    if ($claudeCount -eq 0 -or $consoleCount -eq 0) { throw "No process-tree evidence (claude=$claudeCount, console=$consoleCount)." }
+    if ($claudeCount -eq 0 -or $consoleCount -eq 0) { throw "The test needs both a Claude process and a console process (claude=$claudeCount, console=$consoleCount)." }
 
     $inputId = [guid]::NewGuid().ToString('D')
     Send-Frame @{t='input'; sid=$sid; id=$inputId; data=[string][char]3}
     $null = Wait-Frame { $_.t -eq 'ack' -and $_.id -eq $inputId }
     Send-Frame @{t='resize'; sid=$sid; cols=90; rows=28}
     $null = Wait-Frame { $_.t -eq 'session_update' -and $_.item.sid -eq $sid -and $_.item.cols -eq 90 -and $_.item.rows -eq 28 }
-    Write-Output 'Passed: Ctrl+C input acknowledged and 90x28 resize applied.'
+    Write-Output 'The host acknowledged Ctrl+C. The terminal now measures 90x28.'
 
     Send-Frame @{t='close'; sid=$sid; force=$true}
     $null = Wait-Frame { $_.t -eq 'session_removed' -and $_.sid -eq $sid }
@@ -167,7 +167,7 @@ try {
         if ($alive.Count -gt 0) { Start-Sleep -Milliseconds 75 }
     } while ($alive.Count -gt 0 -and $clock.Elapsed.TotalSeconds -lt 8)
     if ($alive.Count -gt 0) { throw "Orphaned terminal descendants: $($alive.Count)." }
-    Write-Output "Passed: close removed session; $claudeCount Claude and $consoleCount console process(es) exited."
+    Write-Output "The host removed the session. All tracked processes exited ($claudeCount Claude, $consoleCount console)."
 
     if ($TraceHooks) {
         $debug = [IO.File]::ReadAllText($trace)
@@ -193,16 +193,16 @@ try {
             [regex]::Matches($_.Value, '(?i)\b(\d+)\s+(?:unique\s+|matching\s+|registered\s+)*hooks?\b') |
                 ForEach-Object { [int]$_.Groups[1].Value }
         })
-        # Emit only counts, never hook commands, paths, or tool output.
-        Write-Output "Hook trace: $seen/$($userHooks.Count) configured user commands found; SessionStart count diagnostics: $($matchedCounts -join ', ')."
+        # Print counts and filtered keywords. Never print hook commands, paths, or raw output.
+        Write-Output "The trace contains $seen of $($userHooks.Count) configured user hook commands. SessionStart hook counts: $($matchedCounts -join ', ')."
         if ($userHooks.Count -gt 0 -and $seen -eq 0 -and ($matchedCounts | Measure-Object -Maximum).Maximum -lt 2) {
             foreach ($line in $matches) {
                 $safeWords = [regex]::Matches($line.Value, '(?i)\b(?:SessionStart|found|matched?|matching|unique|hooks?|commands?|executing|executed|running|registered|configured|startup|userSettings|flagSettings|success|failed|\d{1,2})\b')
                 Write-Output ('Diagnostic keywords: ' + ($safeWords.Value -join ' '))
             }
-            throw 'The selected CLI diagnostics did not prove an existing user SessionStart hook was merged.'
+            throw 'The trace did not show whether the CLI kept any user SessionStart hooks.'
         }
-        if ($userHooks.Count -gt 0) { Write-Output 'Passed: --settings added the DERMINAL SessionStart hook without replacing user hooks.' }
+        if ($userHooks.Count -gt 0) { Write-Output 'The trace shows a user SessionStart hook alongside the DERMINAL hook from --settings.' }
     }
     if ($ProbeTailnet) {
         [Text.Encoding]::UTF8.GetString($tokenBytes) | & dotnet run --file (Join-Path $PSScriptRoot 'tailnet-smoke.cs') -- ([string]$address.port)
@@ -224,11 +224,11 @@ try {
             throw 'Host --shutdown did not terminate cleanly and remove its endpoint.'
         }
     } finally { $stop.Dispose() }
-    Write-Output 'Passed: --status returned live state and --shutdown exited cleanly.'
+    Write-Output '--status reported a running host with no sessions. --shutdown stopped the host and removed its endpoint.'
 } catch {
     $screen = [Text.Encoding]::UTF8.GetString($observed.ToArray())
     if ($outputCount -gt 0) {
-        Write-Output "Observed $outputCount terminal bytes; load/trust screen detected: $($screen -match '(?i)trust|safety check')."
+        Write-Output "ConPTY returned $outputCount bytes (trust prompt match=$($screen -match '(?i)trust|safety check'))."
     }
     throw
 } finally {
@@ -239,7 +239,7 @@ try {
         if (-not $process.WaitForExit(12000)) {
             $process.Kill()
             $process.WaitForExit()
-            Write-Warning 'Smoke cleanup needed a forced host stop.'
+            Write-Warning 'The smoke test forced the host to stop during cleanup.'
         }
     }
     if ($process) { $process.Dispose() }

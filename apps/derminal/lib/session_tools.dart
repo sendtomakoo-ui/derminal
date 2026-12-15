@@ -84,7 +84,9 @@ Future<void> newSession(BuildContext context, AppState app) async {
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the folder picker.')),
+          const SnackBar(
+            content: Text('DERMINAL could not open the folder picker.'),
+          ),
         );
       }
       return;
@@ -98,7 +100,7 @@ Future<void> newSession(BuildContext context, AppState app) async {
           width: 400,
           child: app.approvedDirs.isEmpty
               ? const Text(
-                  'No folders are approved. Add a remote folder in DERMINAL on the PC.',
+                  'The host has no approved folders. On your PC, add one in Settings under "Approved remote folders".',
                 )
               : ListView(
                   shrinkWrap: true,
@@ -136,7 +138,7 @@ Future<void> closeSession(
       !await confirmAction(
         context,
         'Close active session?',
-        '${session.title} is ${session.status.label.toLowerCase()}. Closing stops its terminal.',
+        'Closing ${session.title} (${session.status.label.toLowerCase()}) stops its terminal.',
         'Close session',
       )) {
     return;
@@ -203,8 +205,8 @@ class SessionList extends StatelessWidget {
             filter.trim().isNotEmpty
                 ? 'No matching sessions'
                 : app.gotSessions
-                ? 'No sessions yet'
-                : 'Waiting for host',
+                ? 'No sessions'
+                : 'Waiting for the host',
             style: TextStyle(color: c.muted),
           ),
         ),
@@ -332,7 +334,7 @@ class SessionDetails extends StatelessWidget {
       children: [
         if (fields.isEmpty)
           Text(
-            'The host has not reported details yet.',
+            'The host has not sent session details.',
             style: TextStyle(color: c.muted),
           ),
         for (final (label, value) in fields)
@@ -406,10 +408,10 @@ class DiscoveryPanel extends StatelessWidget {
               Expanded(
                 child: Text(
                   !app.online
-                      ? 'Connect to refresh discovery'
+                      ? 'Connect to the host to refresh the session list.'
                       : !app.discoveryLoaded
-                      ? 'Reading the host session registry…'
-                      : 'Sessions reported by the Windows host',
+                      ? 'DERMINAL is loading the session list.'
+                      : 'Your Windows host reported these sessions.',
                 ),
               ),
               ToolButton(
@@ -425,7 +427,7 @@ class DiscoveryPanel extends StatelessWidget {
         Expanded(
           child: ListView(
             children: [
-              _discoveryLabel(context, 'DERMINAL-managed live'),
+              _discoveryLabel(context, 'Live DERMINAL sessions'),
               for (final session in live)
                 ListTile(
                   title: Text(session.title),
@@ -434,16 +436,21 @@ class DiscoveryPanel extends StatelessWidget {
                   onTap: () => _openDiscovered(context, app, session.sid),
                 ),
               if (live.isEmpty)
-                const _NoEntries('No managed terminals are live.'),
-              _discoveryLabel(context, 'External live · not attachable'),
+                const _NoEntries('DERMINAL has no live sessions.'),
+              _discoveryLabel(
+                context,
+                'Live external sessions (cannot attach here)',
+              ),
               for (final entry in app.external) _found(entry, resume: false),
               if (app.external.isEmpty && app.discoveryLoaded)
-                const _NoEntries('No live external sessions reported.'),
-              _discoveryLabel(context, 'Resumable conversation'),
+                const _NoEntries('The host found no live external sessions.'),
+              _discoveryLabel(context, 'Saved conversations'),
               for (final entry in app.resumable) _found(entry, resume: true),
               if (app.resumable.isEmpty && app.discoveryLoaded)
-                const _NoEntries('No resumable conversations reported.'),
-              _discoveryLabel(context, 'Disconnected'),
+                const _NoEntries(
+                  'The host found no saved conversations to resume.',
+                ),
+              _discoveryLabel(context, 'Disconnected sessions'),
               for (final session in disconnected)
                 ListTile(
                   title: Text(session.title),
@@ -464,7 +471,7 @@ class DiscoveryPanel extends StatelessWidget {
                   onTap: () => _openDiscovered(context, app, session.sid),
                 ),
               if (disconnected.isEmpty)
-                const _NoEntries('No disconnected sessions.'),
+                const _NoEntries('No sessions are disconnected.'),
             ],
           ),
         ),
@@ -611,7 +618,9 @@ class _Settings extends StatelessWidget {
         ),
         ListTile(
           title: const Text('Terminal scrollback'),
-          subtitle: const Text('Lines kept in the interface'),
+          subtitle: const Text(
+            'Choose how many lines the app keeps per terminal.',
+          ),
           trailing: DropdownButton<int>(
             value: app.scrollback,
             onChanged: (v) {
@@ -634,7 +643,9 @@ class _Settings extends StatelessWidget {
         if (app.desktop) ...[
           SwitchListTile(
             title: const Text('Start host at login'),
-            subtitle: const Text('Runs even when the interface is closed'),
+            subtitle: const Text(
+              'The host keeps running when you quit the app.',
+            ),
             value: app.atLogin ?? false,
             onChanged: app.online && app.atLogin != null
                 ? (value) => _setting('startup', value)
@@ -644,7 +655,7 @@ class _Settings extends StatelessWidget {
             ListTile(
               title: const Text('Host replay buffer'),
               subtitle: const Text(
-                'Maximum output retained by the host per session',
+                'Choose how much output the host keeps per session.',
               ),
               trailing: DropdownButton<int>(
                 value: bytes,
@@ -670,7 +681,9 @@ class _Settings extends StatelessWidget {
             ),
           ListTile(
             title: const Text('Approved remote folders'),
-            subtitle: const Text('Phones can start sessions in these folders.'),
+            subtitle: const Text(
+              'Paired devices with write access can start sessions in these folders.',
+            ),
             trailing: ToolButton(
               'Add approved folder',
               Icons.create_new_folder_outlined,
@@ -697,16 +710,14 @@ class _Settings extends StatelessWidget {
         ] else ...[
           SwitchListTile(
             title: const Text('Biometric lock'),
-            subtitle: const Text(
-              'Lock the interface when it leaves the foreground',
-            ),
+            subtitle: const Text('Lock DERMINAL when you leave the app.'),
             value: app.useBiometrics,
             onChanged: app.setBiometrics,
           ),
           SwitchListTile(
             title: const Text('Session notifications'),
             subtitle: const Text(
-              'Approval and waiting updates while connected',
+              'While connected, this device alerts you when a session needs approval or input.',
             ),
             value: app.notifyTransitions,
             onChanged: app.setNotifications,
@@ -714,13 +725,13 @@ class _Settings extends StatelessWidget {
           if (app.paired)
             ListTile(
               title: Text(app.hostName ?? 'Paired Windows host'),
-              subtitle: const Text('Forget this host on the phone'),
+              subtitle: const Text('Remove the saved host from this device.'),
               trailing: TextButton(
                 onPressed: () async {
                   if (await confirmAction(
                     context,
                     'Forget host?',
-                    'Pair again from the Windows app to reconnect.',
+                    'To reconnect, pair this device again from DERMINAL on your PC.',
                     'Forget host',
                   )) {
                     if (context.mounted) Navigator.pop(context);
@@ -773,7 +784,9 @@ class _Settings extends StatelessWidget {
     } catch (_) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the folder picker.')),
+          const SnackBar(
+            content: Text('DERMINAL could not open the folder picker.'),
+          ),
         );
       }
     }
@@ -782,7 +795,7 @@ class _Settings extends StatelessWidget {
   Widget _devices(BuildContext context) => ListView(
     children: [
       ListTile(
-        title: const Text('Paired phones'),
+        title: const Text('Paired devices'),
         trailing: ToolButton(
           'Refresh devices',
           Icons.refresh,
@@ -793,8 +806,8 @@ class _Settings extends StatelessWidget {
       if (app.devices.isEmpty)
         _NoEntries(
           app.devicesLoaded
-              ? 'No paired devices.'
-              : 'Waiting for devices from the host.',
+              ? 'The host has no paired devices.'
+              : 'The host has not sent the device list.',
         ),
       for (final device in app.devices)
         if (text(device['deviceId'] ?? device['id']) case final String id) ...[
@@ -809,8 +822,8 @@ class _Settings extends StatelessWidget {
                   ? () async {
                       if (await confirmAction(
                         context,
-                        'Revoke this device?',
-                        'It will disconnect and must pair again to reconnect.',
+                        'Revoke device access?',
+                        'This device will disconnect. Pair it again to restore access.',
                         'Revoke',
                       )) {
                         app.request('revoke', {'deviceId': id});
@@ -852,8 +865,8 @@ class _Settings extends StatelessWidget {
       if (app.audit.isEmpty)
         _NoEntries(
           app.auditLoaded
-              ? 'No audit records.'
-              : 'Waiting for host audit records.',
+              ? 'The audit log is empty.'
+              : 'The host has not sent the audit log.',
         ),
       for (final record in app.audit)
         ListTile(
@@ -886,7 +899,7 @@ Future<void> showPairing(BuildContext context, AppState app) =>
     showDialog<void>(
       context: context,
       builder: (_) => _PanelDialog(
-        title: 'Pair a phone',
+        title: 'Pair a device',
         width: 490,
         child: _Pairing(app: app),
       ),
@@ -925,11 +938,11 @@ class _PairingState extends State<_Pairing> {
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Connect both devices to your Tailscale network, then scan the code in DERMINAL on your phone.',
+            'Connect your PC and device to the same Tailscale network. Tap "Scan QR code" in DERMINAL on your device.',
           ),
           if (app.remoteListening == false)
             const _NoEntries(
-              'The host has no Tailscale listener. Connect Tailscale on this PC first.',
+              'The host is not accepting Tailscale connections. Connect this PC to Tailscale first.',
             ),
           if (valid) ...[
             const SizedBox(height: 14),
@@ -938,7 +951,7 @@ class _PairingState extends State<_Pairing> {
                 data: uri,
                 size: 236,
                 backgroundColor: Colors.white,
-                semanticsLabel: 'DERMINAL pairing QR',
+                semanticsLabel: 'DERMINAL pairing QR code',
                 padding: const EdgeInsets.all(13),
               ),
             ),
@@ -957,7 +970,7 @@ class _PairingState extends State<_Pairing> {
                   ? () => app.request('pair_offer')
                   : null,
               icon: const Icon(Icons.qr_code),
-              label: Text(valid ? 'Generate new code' : 'Show pairing QR'),
+              label: Text(valid ? 'Generate new code' : 'Show QR code'),
             ),
           ),
           if (app.pendingPairs.isNotEmpty) ...[
@@ -967,8 +980,12 @@ class _PairingState extends State<_Pairing> {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.phone_android),
-                title: Text(text(entry.value['deviceName']) ?? 'Unnamed phone'),
-                subtitle: const Text('Requests access to the host'),
+                title: Text(
+                  text(entry.value['deviceName']) ?? 'Unnamed device',
+                ),
+                subtitle: const Text(
+                  'This device has requested access to the host.',
+                ),
               ),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
@@ -997,7 +1014,7 @@ class _PairingState extends State<_Pairing> {
                       approve: true,
                       readOnly: _readOnly.contains(entry.key),
                     ),
-                    child: const Text('Approve phone'),
+                    child: const Text('Approve device'),
                   ),
                 ],
               ),

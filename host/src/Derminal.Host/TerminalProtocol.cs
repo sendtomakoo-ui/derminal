@@ -62,7 +62,7 @@ internal readonly record struct RingRead(bool Reset, ulong From, ulong End, byte
 
 internal sealed class InputDedupe
 {
-    // The session's single input writer owns this set. IDs are retained for the life of the PTY.
+    // Only the session's input writer uses this set. Keep each ID until the PTY closes to prevent duplicate writes.
     private readonly HashSet<Guid> _applied = [];
 
     public void Apply(Guid id, Action write)

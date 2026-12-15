@@ -84,10 +84,9 @@ class HostLink {
         endpoint.port < 1 ||
         endpoint.port > 65535 ||
         !(local && fingerprint == null || remote && fingerprint != null)) {
-      throw const HostFailure('Invalid host address.', retryable: false);
+      throw const HostFailure('The host address is invalid.', retryable: false);
     }
-    // An empty trust store forces certificate verification through the pin, even
-    // if an unrelated certificate would otherwise be trusted by the system.
+    // Ignore system trust roots so every remote certificate must match the pin.
     final client = HttpClient(context: SecurityContext(withTrustedRoots: false))
       ..connectionTimeout = const Duration(seconds: 6)
       ..findProxy = (_) => 'DIRECT';
@@ -134,19 +133,19 @@ class HostLink {
     while (await events.moveNext().timeout(timeout - clock.elapsed)) {
       final frame = events.current;
       if (frame is! String) {
-        throw const HostFailure('Unexpected host response.');
+        throw const HostFailure('The host sent an unexpected response.');
       }
       final json = decodeFrame(frame);
       final type = json['t'];
       if (types.contains(type)) return json;
       if (type == 'auth_fail' || type == 'revoked') {
         throw const HostFailure(
-          'This device is not authorized. Pair it again from the PC.',
+          'The host denied access. Pair this device again from your PC.',
           retryable: false,
         );
       }
       if (type == 'error') {
-        throw const HostFailure('The host refused the request.');
+        throw const HostFailure('The host rejected the request.');
       }
       if (clock.elapsed >= timeout) break;
     }
@@ -156,7 +155,7 @@ class HostLink {
   Future<Json> authenticate(PairedHost host) async {
     final hello = await waitFor({'hello'}, const Duration(seconds: 8));
     final nonce = text(hello['nonce']);
-    if (nonce == null) throw const HostFailure('Host challenge is missing.');
+    if (nonce == null) throw const HostFailure('The host sent no challenge.');
     send('auth', {
       'deviceId': host.deviceId,
       'mac': authMac(host.secret, host.deviceId, nonce),
@@ -164,7 +163,7 @@ class HostLink {
     final result = await waitFor({'auth_ok'}, const Duration(seconds: 8));
     if (result['deviceId'] != host.deviceId) {
       throw const HostFailure(
-        'Host returned an unexpected device identity.',
+        'The host returned the wrong device ID.',
         retryable: false,
       );
     }
@@ -190,7 +189,7 @@ class HostLink {
     if (frame['ok'] != true || id == null) {
       secret.fillRange(0, secret.length, 0);
       throw const HostFailure(
-        'Pairing was not approved. Ask the PC for a new code.',
+        'The host did not approve pairing. Get a new code on your PC.',
       );
     }
     return PairedHost(
@@ -213,7 +212,7 @@ class HostLink {
   }
 }
 
-/// `WebSocket.connect` uses `openUrl` and otherwise would allow HTTP redirects.
+/// Disable HTTP redirects for the `openUrl` call in `WebSocket.connect`.
 class _UpgradeClient implements HttpClient {
   const _UpgradeClient(this._client);
 
@@ -234,7 +233,7 @@ class LocalHost {
   Future<({HostLink link, Json auth})> connect() async {
     final localData = Platform.environment['LOCALAPPDATA'];
     if (localData == null) {
-      throw const HostFailure('Windows local app data is unavailable.');
+      throw const HostFailure('Windows has no path for local app data.');
     }
     final info = File('$localData/DERMINAL/host.json');
     if (await info.exists()) {
@@ -260,11 +259,13 @@ class LocalHost {
           rethrow;
         }
       } on SocketException {
-        // A descriptor may outlive the host after an unclean shutdown.
+        // The connection file can remain after an unclean shutdown.
       } on FileSystemException {
-        // A starting host can replace the descriptor between exists and read.
+        // At startup the host can replace the file between the check and the read.
       } on FormatException {
-        throw const HostFailure('Could not read the Windows host descriptor.');
+        throw const HostFailure(
+          'DERMINAL could not read the host connection file.',
+        );
       }
     }
     final now = DateTime.now();
@@ -273,7 +274,7 @@ class LocalHost {
       final exe = await _findExecutable();
       if (exe == null) {
         throw const HostFailure(
-          'DERMINAL Host is not running. Install it alongside the interface.',
+          'The host is not running. Install it with the Windows app.',
         );
       }
       _lastLaunch = now;
@@ -284,7 +285,7 @@ class LocalHost {
         mode: ProcessStartMode.detached,
       );
     }
-    throw const HostFailure('Waiting for DERMINAL Host to start.');
+    throw const HostFailure('DERMINAL is waiting for the host to start.');
   }
 
   Future<File?> _findExecutable() async {
@@ -356,7 +357,7 @@ String _unprotect(Uint8List encrypted) {
     if (unprotect(source, nullptr, nullptr, nullptr, nullptr, noUi, result) ==
         0) {
       throw const HostFailure(
-        'Windows could not unlock this user’s DERMINAL host token.',
+        'Windows could not decrypt the host token for this account.',
       );
     }
     final plaintext = result.ref.bytes.asTypedList(result.ref.length);

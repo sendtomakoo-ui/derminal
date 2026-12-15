@@ -1,13 +1,13 @@
 # Release build
 
-Run on Windows x64 with .NET 10 SDK, JDK 21, the Visual Studio C++ desktop build tools required by Flutter Windows, and these tools installed:
+Build on Windows x64. Install the .NET 10 SDK, JDK 21, and the Visual Studio C++ desktop build tools that Flutter requires for Windows. The build uses these tools:
 
-- Flutter: `Z:\DEVTOOLS\flutter\bin\flutter.bat`
-- Android SDK: `Z:\DEVTOOLS\android-sdk`; APK signing verifier: `build-tools\36.0.0\apksigner.bat`
-- Inno Setup compiler: `Z:\DEVTOOLS\InnoSetup\ISCC.exe`
-- JDK keytool: `JAVA_HOME\bin\keytool.exe`, an installed JDK under `C:\Program Files\Java`, or PATH. Set `JAVA_HOME` to the JDK if it is not otherwise discoverable by your build tools.
+- Flutter runs from `Z:\DEVTOOLS\flutter\bin\flutter.bat`.
+- The Android SDK is at `Z:\DEVTOOLS\android-sdk`. Its APK signature verifier is `build-tools\36.0.0\apksigner.bat`.
+- The Inno Setup compiler is at `Z:\DEVTOOLS\InnoSetup\ISCC.exe`.
+- The build looks for keytool at `JAVA_HOME\bin\keytool.exe`, in an installed JDK under `C:\Program Files\Java`, or on PATH. If the build tools cannot find the JDK, set `JAVA_HOME` to its directory.
 
-From the repository root in PowerShell 5.1 or later:
+Run the build from the repository root in PowerShell 5.1 or later:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
@@ -15,11 +15,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-release.ps1 -AppVersion 1.0.0
 ```
 
-The script publishes the self-contained host and hook, builds both Flutter targets, verifies that the APK signer matches the dedicated release certificate and is not an Android debug certificate, compiles the installer, and creates the portable ZIP. Intermediate files go under a unique directory in `releases\staging`. Final files are `DERMINAL-Setup-Windows-x64.exe`, `DERMINAL-Portable-Windows-x64.zip`, `DERMINAL-Android.apk`, and `SHA256SUMS.txt`. The script reports the installer's Authenticode status; `NotSigned` is expected unless a separate signing step is used.
+The script publishes the self-contained host and hook, then builds both Flutter targets. It checks that the APK signer matches the dedicated release certificate and is not an Android debug certificate. It compiles the installer and creates the portable ZIP. Each build uses a unique directory under `releases\staging` for intermediate files.
 
-The first build creates an external Android signing key if needed. Back it up before distributing an APK; see [Android signing](../packaging/android/SIGNING.md). The script sets `DERMINAL_KEY_PROPERTIES` to the absolute external `key.properties` path for the Android build. Never copy that file or the keystore into a release.
+The build produces these files:
 
-## Verify artifacts
+- `DERMINAL-Setup-Windows-x64.exe`
+- `DERMINAL-Portable-Windows-x64.zip`
+- `DERMINAL-Android.apk`
+- `SHA256SUMS.txt`
+
+The script reports the installer's Authenticode status. Expect `NotSigned` unless you sign the installer in a separate step.
+
+The first build creates an external Android signing key if needed. Follow the [Android signing](../packaging/android/SIGNING.md) instructions to back it up before you distribute an APK. For the Android build, the script sets `DERMINAL_KEY_PROPERTIES` to the absolute path of the external `key.properties` file. Never copy that file or the keystore into a release.
+
+## Verify the release files
 
 ```powershell
 Get-FileHash .\releases\DERMINAL-Setup-Windows-x64.exe, .\releases\DERMINAL-Portable-Windows-x64.zip, .\releases\DERMINAL-Android.apk -Algorithm SHA256
@@ -29,10 +38,10 @@ if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
 Get-AuthenticodeSignature .\releases\DERMINAL-Setup-Windows-x64.exe
 ```
 
-Alternatively, from the repository root in Git Bash, verify all three files against the checksum list:
+To verify all three files against the checksum list in Git Bash, run this command from the repository root:
 
 ```bash
 (cd releases && sha256sum -c SHA256SUMS.txt)
 ```
 
-Compare each computed hash with the corresponding checksum from a trusted source. Check that the APK signer certificate is the expected release certificate, not `CN=Android Debug`; signature verification alone does not establish that the signer is trusted.
+Compare each computed hash with its checksum from a trusted source. Check that the APK signer's certificate matches the expected release certificate, not `CN=Android Debug`. A valid signature alone does not establish trust in the signer.

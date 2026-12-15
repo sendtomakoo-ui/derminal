@@ -47,7 +47,7 @@ internal sealed class ClaudeDiscovery(string claudeHome)
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
-                // Registry entries can disappear or be rewritten while Claude runs.
+                // Claude can remove or rewrite a session file during the scan.
             }
 
             if (session is not null)
@@ -125,7 +125,7 @@ internal sealed class ClaudeDiscovery(string claudeHome)
                 }
                 catch (JsonException)
                 {
-                    // A partial or malformed entry is not conversation metadata.
+                    // Skip incomplete or invalid JSON rows.
                 }
 
                 return cwd is null || prompt is null;

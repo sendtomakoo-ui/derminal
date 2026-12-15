@@ -343,7 +343,7 @@ class _LinkReadoutState extends State<LinkReadout> {
     }
     final left = retryAt?.difference(DateTime.now()).inMilliseconds ?? 0;
     final label = switch (app.status) {
-      LinkStatus.loading => 'Starting interface',
+      LinkStatus.loading => 'Starting DERMINAL',
       LinkStatus.unpaired => 'Not paired',
       LinkStatus.connecting => 'Connecting',
       LinkStatus.online => 'Host connected',

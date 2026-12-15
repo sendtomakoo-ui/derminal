@@ -97,7 +97,7 @@ internal static class HostFiles
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // A racing local reader can share the older file until it closes.
+            // Another process can still have the file open.
         }
     }
 
@@ -124,8 +124,9 @@ internal static class HostFiles
     {
         try
         {
-            // Windows Schannel cannot use ephemeral imported keys for TLS. The OS manages
-            // the per-user key for this certificate's lifetime (no PersistKeySet); the PFX on disk stays DPAPI-sealed.
+            // Schannel cannot use an ephemeral key from a PFX for TLS.
+            // Without PersistKeySet, Windows keeps the imported user key for the lifetime of the certificate.
+            // DPAPI encrypts the PFX on disk.
             return X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet);
         }
         finally
@@ -162,13 +163,13 @@ internal sealed class HostLog(string? directory = null)
                     File.Move(_path, _path + ".1", overwrite: true);
                 }
 
-                // Never log exception messages/stack traces (requests, paths and CLI data can appear in them).
+                // Log only the exception type and error code. Messages and stack traces can contain requests, paths, or CLI data.
                 string detail = error is null ? string.Empty : $" {error.GetType().Name} 0x{error.HResult:X8}";
                 File.AppendAllText(_path, $"{DateTimeOffset.UtcNow:O} {code}{detail}{Environment.NewLine}");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Loss of logging is not a reason to kill active terminals.
+                // Keep terminals running if the host cannot write to the log.
             }
         }
     }

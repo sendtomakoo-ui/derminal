@@ -36,7 +36,7 @@ internal static partial class ClaudeCommand
             return (claude, $"\"{claude}\" {args}");
         }
 
-        // Percent expansion is not disabled by cmd.exe's argument quoting.
+        // cmd.exe expands variables between percent signs even inside quotes.
         if (claude.Contains('%', StringComparison.Ordinal) || settings.Contains('%', StringComparison.Ordinal))
         {
             throw new InvalidOperationException("A Claude command script cannot use a path containing percent expansion.");

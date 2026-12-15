@@ -1,11 +1,11 @@
 # Changelog
 
-## 1.0.0 — draft, finalized after verification
+## 1.0.0 draft
 
-Planned features specified in the architecture; this list is not a claim that each feature has been verified:
+These notes cover the features in the architecture plan. A feature's inclusion does not confirm that it passed verification. Finalize the notes after verification.
 
-- Windows host with managed terminal sessions, session metadata, status hooks, and discovery of external and resumable sessions.
-- Windows desktop and Android clients, with Tailscale-only remote access, TLS certificate pinning, QR pairing, device approval, read-only access, and revocation.
-- Per-session control ownership, bounded scrollback, and reconnect with output replay.
-- Android optional biometric lock and optional stay-connected foreground service for connected notifications.
-- Per-user Windows installer with optional desktop shortcut and host startup at login.
+- Manage terminal sessions on the Windows host. Keep session metadata, track status through hooks, and discover external and resumable sessions.
+- Provide Windows desktop and Android clients. Limit remote access to Tailscale. Pin the TLS certificate and pair devices by QR code. Support device approval, read-only access, and revocation.
+- Assign control per session, limit scrollback, and replay output when a client reconnects.
+- Offer an optional biometric lock on Android. The plan also calls for an optional stay-connected foreground service for notifications while the app is connected.
+- Install DERMINAL per Windows user. Offer a desktop shortcut and host startup at login as installer options.

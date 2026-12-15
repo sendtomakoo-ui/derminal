@@ -55,7 +55,7 @@ internal static partial class ApprovedDirectory
             return null;
         }
 
-        // Resolve junctions/symlinks before applying the allowlist, not just dot segments.
+        // Resolve junctions and symbolic links before checking the list of approved directories.
         using var handle = CreateFile(normalized, 0, 7, 0, 3, 0x02000000, 0);
         if (handle.IsInvalid)
         {

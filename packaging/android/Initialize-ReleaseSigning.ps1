@@ -39,7 +39,7 @@ function Protect-SigningPath([string] $Path, [bool] $IsDirectory) {
 $hasKeystore = Test-Path -LiteralPath $keystore -PathType Leaf
 $hasProperties = Test-Path -LiteralPath $properties -PathType Leaf
 if ($hasKeystore -ne $hasProperties) {
-    throw 'Signing setup is incomplete. Restore the missing file from backup; the existing file will not be replaced.'
+    throw 'Signing setup is incomplete. The script left the existing file unchanged. Restore the missing file from backup.'
 }
 if (-not (Test-Path -LiteralPath $signingDir -PathType Container)) {
     New-Item -ItemType Directory -Path $signingDir | Out-Null
@@ -83,7 +83,7 @@ try {
     if (-not $settings.storeFile -or -not $settings.storePassword -or -not $settings.keyPassword -or
         $settings.keyAlias -ne 'derminal' -or
         [IO.Path]::GetFullPath($settings.storeFile) -ne [IO.Path]::GetFullPath($keystore)) {
-        throw 'Signing properties must name the existing derminal keystore, passwords, and alias.'
+        throw 'The signing properties must specify the release keystore path, both passwords, and the derminal alias.'
     }
     $env:DERMINAL_SIGNING_STORE_PASSWORD = $settings.storePassword
     $oldPreference = $ErrorActionPreference

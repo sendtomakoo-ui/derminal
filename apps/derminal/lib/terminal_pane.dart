@@ -85,7 +85,7 @@ class _TerminalPaneState extends State<TerminalPane> {
       _focus.requestFocus();
     }
     if (_editable) {
-      // Becoming controller or reconnecting may not itself change view size.
+      // Taking control or reconnecting can leave the view size unchanged.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _editable) {
           app.resize(session.sid, _bound.viewWidth, _bound.viewHeight);
@@ -311,7 +311,7 @@ class _TerminalPaneState extends State<TerminalPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  'Compose input',
+                  'Compose text',
                   style: Theme.of(sheet).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 12),
@@ -322,7 +322,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                   minLines: 2,
                   maxLines: 6,
                   decoration: const InputDecoration(
-                    hintText: 'Text for the terminal',
+                    hintText: 'DERMINAL sends Enter after your text.',
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -338,7 +338,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                       if (app.input(session.sid, input)) Navigator.pop(sheet);
                     },
                     icon: const Icon(Icons.send),
-                    label: const Text('Send text + Enter'),
+                    label: const Text('Send with Enter'),
                   ),
                 ),
               ],
@@ -577,7 +577,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                     if (widget.mobile && !narrow) const Spacer(),
                     if (active)
                       Tooltip(
-                        message: 'This device has terminal control',
+                        message: 'This device controls the terminal.',
                         child: Icon(Icons.keyboard, color: c.signal, size: 15),
                       )
                     else if (app.readOnly)
@@ -613,7 +613,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                       ),
                     if (widget.mobile)
                       ToolButton(
-                        'Compose input',
+                        'Compose text',
                         Icons.edit_note,
                         active ? _composer : null,
                       ),
@@ -641,8 +641,9 @@ class _TerminalPaneState extends State<TerminalPane> {
                   child: Text(
                     [
                       if (unconfirmed > 0)
-                        '$unconfirmed input${unconfirmed == 1 ? '' : 's'} not confirmed; not resent.',
-                      if (rejected != null) 'Input rejected: $rejected',
+                        'DERMINAL got no confirmation for $unconfirmed input request${unconfirmed == 1 ? '' : 's'}. It did not resend the input.',
+                      if (rejected != null)
+                        'The host rejected your input. $rejected',
                     ].join(' '),
                     style: TextStyle(color: c.caution),
                   ),
@@ -668,16 +669,16 @@ class _TerminalPaneState extends State<TerminalPane> {
                 children: [
                   const SizedBox(width: 10),
                   Text(
-                    'Approval: send key',
+                    'Answer the approval prompt.',
                     style: TextStyle(color: c.caution),
                   ),
                   ToolButton(
-                    'Send Up',
+                    'Send Up arrow',
                     Icons.arrow_upward,
                     () => _key(TerminalKey.arrowUp),
                   ),
                   ToolButton(
-                    'Send Down',
+                    'Send Down arrow',
                     Icons.arrow_downward,
                     () => _key(TerminalKey.arrowDown),
                   ),

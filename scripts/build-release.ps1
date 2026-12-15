@@ -33,7 +33,7 @@ function Publish-Component([string] $Project, [string] $ExpectedName, [string] $
     $assemblyName = @(& $dotnet msbuild $Project -nologo '-getProperty:AssemblyName')
     if ($LASTEXITCODE -ne 0 -or $assemblyName.Count -ne 1 -or
         $assemblyName[0] -notmatch '^[A-Za-z0-9_.-]+$') {
-        throw "Cannot determine the effective AssemblyName for $Project using MSBuild."
+        throw "MSBuild did not return a valid AssemblyName for $Project."
     }
     $arguments = @('publish', $Project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '-o', $Output)
     if ($assemblyName[0] -ine $ExpectedName) { $arguments += "-p:AssemblyName=$ExpectedName" }
@@ -64,7 +64,7 @@ try {
         Invoke-Checked $flutter @('build', 'windows', '--release')
         $signingReport = @(& $signingScript)
         $match = [regex]::Match(($signingReport -join "`n"), '(?im)^Release certificate SHA-256:\s*([0-9a-f:]{95})\s*$')
-        if (-not $match.Success) { throw 'The release keystore fingerprint was not reported.' }
+        if (-not $match.Success) { throw 'The signing script did not report a valid release certificate fingerprint.' }
         $expectedFingerprint = $match.Groups[1].Value.Replace(':', '')
         $signingReport | Write-Output
         $env:DERMINAL_KEY_PROPERTIES = Join-Path $env:USERPROFILE '.derminal-signing/key.properties'
@@ -83,7 +83,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $flutterOutput 'derminal.exe') -Path
 }
 if (-not (Test-Path -LiteralPath $apkOutput -PathType Leaf)) { throw "Flutter release APK is missing: $apkOutput" }
 Copy-Item -Path (Join-Path $flutterOutput '*') -Destination $package -Recurse -Force
-# The host publish wins shared framework-file collisions; it has the larger dependency set.
+# The host has more dependencies than the hook. Copy the host files last to keep its versions of shared framework files.
 Copy-Item -Path (Join-Path $hookOutput '*') -Destination $packageHost -Recurse -Force
 Copy-Item -Path (Join-Path $hostOutput '*') -Destination $packageHost -Recurse -Force
 
@@ -99,7 +99,7 @@ if ($verificationText -notmatch '(?im)^Signer #\d+ certificate DN:\s*') {
     throw 'APK verification did not report a signer certificate.'
 }
 if ($verificationText -match '(?im)^Signer #\d+ certificate DN:.*\bCN\s*=\s*Android Debug\b') {
-    throw 'APK is signed with an Android debug certificate; refusing to release it.'
+    throw 'The APK uses an Android debug certificate. Sign it with the release key.'
 }
 $signerDigests = [regex]::Matches($verificationText, '(?im)^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$')
 if ($signerDigests.Count -eq 0) { throw 'APK verification did not report a signer SHA-256 fingerprint.' }

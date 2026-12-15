@@ -88,7 +88,7 @@ public sealed class WssIntegrationTests
         using (var filled = CancellationTokenSource.CreateLinkedTokenSource(host.Cancellation))
         {
             filled.CancelAfter(TimeSpan.FromSeconds(8));
-            // A small ring makes a stale offset deterministic without relying on how ConPTY paints text.
+            // Wait until the output buffer no longer contains the requested byte.
             while (true)
             {
                 await desktop.SendAsync(new { t = "list" });
@@ -160,8 +160,7 @@ public sealed class WssIntegrationTests
             goto read
             """;
         File.WriteAllText(Path.Combine(cwd, "fixture.cmd"), fixture.ReplaceLineEndings(), Encoding.ASCII);
-        // The test runner's own standard handles can be redirected. The CON device paths
-        // force the fixture to use its attached console, not any inherited redirection.
+        // Use the attached console even if the test runner redirects standard input or output.
         return (executable, $"\"{executable}\" /D /Q /S /C \"call .\\fixture.cmd <CONIN$ >CONOUT$ 2>CONOUT$\"");
     }
 

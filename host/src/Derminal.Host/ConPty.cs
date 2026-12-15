@@ -85,7 +85,7 @@ internal sealed class ConPty : IAsyncDisposable
         catch
         {
             job?.Dispose();
-            // Close output read first on failed startup (there is no long-lived reader).
+            // Close the read end before the console. No reader can drain the pipe if startup fails.
             output?.Dispose();
             parentOutput?.Dispose();
             if (console != 0)
@@ -137,7 +137,7 @@ internal sealed class ConPty : IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // A PTY child can ignore console close. The job remains the last line of defense.
+            // Terminate the job below to stop any child processes that ignored the console close request.
         }
         finally
         {
@@ -186,7 +186,7 @@ internal sealed class ConPty : IAsyncDisposable
             initialized = true;
             Native.Check(Native.UpdateProcThreadAttribute(attributes, 0, 0x00020016, console, (nuint)IntPtr.Size, 0, 0));
             nint jobHandle = job.DangerousGetHandle();
-            // PROC_THREAD_ATTRIBUTE_JOB_LIST enrolls atomically at process creation. Even a host crash cannot orphan it.
+            // PROC_THREAD_ATTRIBUTE_JOB_LIST puts the child in the job at creation. Windows stops the child if the host crashes.
             Native.Check(Native.UpdateProcThreadAttribute(attributes, 0, 0x0002000D, (nint)(&jobHandle), (nuint)IntPtr.Size, 0, 0));
             var startup = new Native.StartupInfoEx { Size = (uint)sizeof(Native.StartupInfoEx), Attributes = attributes };
             var command = (commandLine + '\0').ToCharArray();
@@ -223,7 +223,7 @@ internal sealed class ConPty : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
         {
-            // Broken pipe or teardown is end of output.
+            // Stop reading when the pipe closes.
         }
 
         return true;

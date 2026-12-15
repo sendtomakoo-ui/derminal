@@ -69,7 +69,7 @@ internal static class Program
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            // The authenticated shutdown endpoint requested normal termination.
+            // An authenticated client requested shutdown.
         }
         finally
         {
@@ -101,7 +101,7 @@ internal static class Program
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            // Normal host shutdown.
+            // The host cancels the wait for the next tick on shutdown.
         }
     }
 
@@ -127,13 +127,13 @@ internal static class Program
             using var response = await client.SendAsync(request).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                Console.Error.WriteLine("DERMINAL host did not accept the request.");
+                Console.Error.WriteLine("The DERMINAL host rejected the request.");
                 return 1;
             }
 
             if (shutdown)
             {
-                // The uninstaller must not remove the runtime while the old host is still exiting.
+                // Wait for the host to exit before the uninstaller removes the runtime.
                 var elapsed = Stopwatch.StartNew();
                 while (HasInstance())
                 {
@@ -200,7 +200,7 @@ internal static class Program
 
     private static int Usage()
     {
-        Console.Error.WriteLine("Derminal.Host [--version | --status | --shutdown]");
+        Console.Error.WriteLine("Usage: Derminal.Host [--version | --status | --shutdown]");
         return 2;
     }
 }

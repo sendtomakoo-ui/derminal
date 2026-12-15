@@ -62,7 +62,7 @@ internal sealed class TranscriptStats
             var item = new TokenUsage(ReadCount(usage, "input_tokens"), ReadCount(usage, "output_tokens"),
                 ReadCount(usage, "cache_read_input_tokens"), ReadCount(usage, "cache_creation_input_tokens"));
             var totals = Usage ?? new TokenUsage(0, 0, 0, 0);
-            // Multiple JSONL rows can carry successive snapshots of one assistant message.
+            // Count only the latest usage for each message ID.
             if (message.Text("id") is { Length: > 0 } id)
             {
                 if (_messages.TryGetValue(id, out var previous))
@@ -77,7 +77,7 @@ internal sealed class TranscriptStats
         }
         catch (JsonException)
         {
-            // Malformed rows can't contribute metadata.
+            // Skip rows that contain invalid JSON.
         }
     }
 
@@ -114,7 +114,7 @@ internal sealed class TranscriptFile(string path)
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Claude may create or replace the file between hooks. Next refresh retries.
+            // Retry on the next refresh if Claude creates or replaces the file between hooks.
         }
 
         return (_stats.Model, _stats.Usage);

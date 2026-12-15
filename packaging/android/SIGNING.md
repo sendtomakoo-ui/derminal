@@ -1,15 +1,19 @@
 # Android release signing
 
-The release build uses one dedicated key in `%USERPROFILE%\.derminal-signing\derminal-release.jks` and its credentials in `%USERPROFILE%\.derminal-signing\key.properties`. Both files are outside the repository and are restricted to the current Windows user. `key.properties` contains plaintext secrets: never commit it, paste its contents into logs, or send it to someone who does not need signing access.
+Release builds use one dedicated key in `%USERPROFILE%\.derminal-signing\derminal-release.jks`. Its credentials are in `%USERPROFILE%\.derminal-signing\key.properties`. Both files stay outside the repository. Only the current Windows user has access to them.
 
-`Initialize-ReleaseSigning.ps1` creates the pair only when neither file exists. If one file is missing, it stops rather than replacing the surviving file. It verifies the `derminal` alias and reports the certificate's public SHA-256 fingerprint. It looks for `keytool.exe` in `JAVA_HOME`, installed JDKs under `C:\Program Files\Java`, then PATH.
+`key.properties` contains plaintext secrets. Never commit it, paste its contents into logs, or send it to anyone who does not need signing access.
 
-The release script sets `DERMINAL_KEY_PROPERTIES` to the absolute path of `key.properties` before building the APK. Android Gradle reads that file's `storeFile` (absolute path with forward slashes), `storePassword`, `keyPassword`, and `keyAlias` values. The password is passed to keytool by environment variable, not in its command line.
+`Initialize-ReleaseSigning.ps1` creates the pair only if neither file exists. If one file is missing, the script stops and leaves the other intact. It verifies the `derminal` alias and reports the certificate's public SHA-256 fingerprint. It looks for `keytool.exe` in this order: `JAVA_HOME`, installed JDKs under `C:\Program Files\Java`, then PATH.
+
+Before the APK build, the release script sets `DERMINAL_KEY_PROPERTIES` to the absolute path of `key.properties`. Android Gradle reads the absolute keystore path with forward slashes from `storeFile`. It also reads `storePassword`, `keyPassword`, and `keyAlias` from that file. Keytool receives the password through an environment variable, not a command-line argument.
 
 ## Backup
 
-Before distributing an APK, copy **both files** to an offline encrypted drive or a password manager that supports file attachments. Keep the backup protected and verify it can be restored. If the signing key is lost, a replacement key alone cannot update existing installations in place.
+Before you distribute an APK, copy both files to an offline encrypted drive or a password manager that supports file attachments. Protect the backup and check that you can restore it. If you lose the signing key, a replacement key alone cannot update existing installations in place.
 
 ## Rotation
 
-Do not overwrite or delete the existing key or its backup. Android signing-key rotation with a proof-of-rotation lineage requires the old and new keys, compatible APK signing configuration, and testing on the Android versions you support; the release script does not implement rotation. Plan and test that migration before publishing a rotated APK. If the old key is lost or rotation is not supported for a device, installing an APK signed only by a different key requires uninstalling the old app first, which removes that app's local data.
+Do not overwrite or delete the existing key or its backup. Android signing-key rotation with a proof-of-rotation lineage requires both the old and new keys. It also requires a compatible APK signing configuration and tests on the Android versions you support. The release script does not implement rotation. Plan and test the migration before you publish a rotated APK.
+
+If you lose the old key or a device does not support rotation, you must uninstall the old app before you can install an APK signed only with a different key. Uninstalling removes the app's local data.

@@ -224,12 +224,12 @@ internal sealed class WireConnection : IAsyncDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or ObjectDisposedException)
         {
-            // Either direction failing ends the connection.
+            // End the connection if a send or receive fails.
         }
         finally
         {
-            // Canceling a concurrent WebSocket receive aborts its transport and can discard
-            // the final text/close frames. End's one-second watchdog bounds a silent client.
+            // Canceling a pending receive aborts the socket. The peer could miss the final text and close frames.
+            // End limits the wait for the peer to one second.
             if (!sentClose)
             {
                 await _closed.CancelAsync().ConfigureAwait(false);

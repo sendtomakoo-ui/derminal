@@ -6,8 +6,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-// Invoked by smoke.ps1 -ProbeTailnet; the ephemeral local token arrives on stdin, not the command line.
-string token = Console.ReadLine() ?? throw new InvalidOperationException("Local smoke token was not supplied.");
+// smoke.ps1 -ProbeTailnet uses standard input to keep the local token off the command line.
+string token = Console.ReadLine() ?? throw new InvalidOperationException("Pass the local token on standard input.");
 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
 var cancellation = timeout.Token;
 using var desktop = new ClientWebSocket();
@@ -64,7 +64,7 @@ try
         .Any(item => item.GetProperty("deviceId").GetString() == deviceId));
     Require(remaining.GetProperty("items").ValueKind == JsonValueKind.Array, "Device list is invalid.");
     deviceId = null;
-    Console.WriteLine("Passed: actual Tailnet WSS pinned TLS, pairing, single-use code, nonce HMAC, read-only/local-only access, and revocation.");
+    Console.WriteLine("Tailnet WSS checks passed: pinned TLS, single-use pairing codes, HMAC authentication with a fresh nonce, the read-only device flag, local-only settings, and device revocation.");
 }
 finally
 {

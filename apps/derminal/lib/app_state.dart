@@ -66,7 +66,7 @@ class TerminalSession {
     )..resize(_cols, _rows);
     terminal.onOutput = (data) {
       if (_reading) {
-        return; // Replaying ANSI status queries must not send input.
+        return; // Do not send replies to replayed ANSI status queries.
       }
       if (ctrl && data.length == 1) {
         final code = data.toUpperCase().codeUnitAt(0);
@@ -253,7 +253,7 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {
       _alert(
-        'Saved preferences could not be read. Check Settings or pair again.',
+        'DERMINAL could not load your preferences. Check Settings or pair again.',
       );
     }
     if (_disposed) return;
@@ -300,12 +300,12 @@ class AppState extends ChangeNotifier {
             >();
         if (await android?.requestNotificationsPermission() != true) {
           _alert(
-            'Android did not grant notifications. Check the app’s OS notification settings.',
+            'Android did not allow notifications. Check notification settings for DERMINAL.',
           );
           return;
         }
       } catch (_) {
-        _alert('Could not enable notifications.');
+        _alert('DERMINAL could not turn on notifications.');
         return;
       }
     }
@@ -337,7 +337,7 @@ class AppState extends ChangeNotifier {
         payload: next.sid,
       );
     } catch (_) {
-      _alert('Android could not post a session notification.');
+      _alert('Android could not show a session notification.');
     }
   }
 
@@ -345,7 +345,7 @@ class AppState extends ChangeNotifier {
     try {
       if (!await _biometrics.canCheckBiometrics ||
           (await _biometrics.getAvailableBiometrics()).isEmpty) {
-        _alert('Set up a fingerprint or face unlock in Android first.');
+        _alert('Set up fingerprint or face unlock in Android settings first.');
         return false;
       }
       return await _biometrics.authenticate(
@@ -353,7 +353,7 @@ class AppState extends ChangeNotifier {
         biometricOnly: true,
       );
     } catch (_) {
-      _alert('Biometric verification is unavailable. Try again.');
+      _alert('Android could not verify your identity. Try again.');
       return false;
     }
   }
@@ -471,7 +471,7 @@ class AppState extends ChangeNotifier {
     }
     if (_requests.isNotEmpty) {
       _alert(
-        'A session request was not confirmed. Check the session list before retrying.',
+        'DERMINAL got no confirmation for your session request. Check the session list before you try again.',
       );
     }
     for (final timer in _requests.values) {
@@ -484,19 +484,18 @@ class AppState extends ChangeNotifier {
     remoteAddress = null;
     statusDetail = switch (error) {
       HostFailure(:final message) => message,
-      HandshakeException() =>
-        'The host certificate could not be verified. Check pairing on the PC.',
+      HandshakeException() => 'DERMINAL could not verify the host certificate. Check pairing on your PC.',
       FormatException() => 'The host sent an invalid response.',
       _ =>
         desktop
-            ? 'Could not reach the Windows host.'
-            : 'Could not reach the host over Tailscale.',
+            ? 'DERMINAL could not connect to the host on this PC.'
+            : 'DERMINAL could not connect to the host over Tailscale.',
     };
     if (stopping) {
       _stopWait?.cancel();
       _stopWait = null;
       status = LinkStatus.stopped;
-      statusDetail = 'Host disconnected after the stop request.';
+      statusDetail = 'The host disconnected after the stop request.';
     } else if (error is HostFailure && !error.retryable) {
       status = LinkStatus.blocked;
     } else {
@@ -582,7 +581,7 @@ class AppState extends ChangeNotifier {
       case 'ack' || 'nack':
         final sid = _inputs.answered(text(frame['id']) ?? '');
         if (frame['t'] == 'ack' || sid == null) return;
-        rejected[sid] = text(frame['reason']) ?? 'Host rejected the input.';
+        rejected[sid] = text(frame['reason']) ?? 'The host gave no reason.';
       case 'created':
         _requests.remove(frame['id'])?.cancel();
         final sid = text(frame['sid'])?.toLowerCase();
@@ -608,7 +607,7 @@ class AppState extends ChangeNotifier {
         if (frame.containsKey('scrollbackBytes')) {
           hostScrollback = number(frame['scrollbackBytes']);
         }
-        // The local settings snapshot omits null members when there is no listener.
+        // The host omits null fields from local settings when it has no listener.
         if ((desktop && frame['t'] == 'settings') ||
             frame.containsKey('remoteAddress')) {
           remoteAddress = text(frame['remoteAddress']);
@@ -648,7 +647,7 @@ class AppState extends ChangeNotifier {
         final reason = text(frame['reason']);
         _alert(
           reason == 'active'
-              ? 'The session is active. Choose Close again to confirm stopping it.'
+              ? 'The session is active. To stop it, choose "Close session" again.'
               : reason ?? 'The host rejected that action.',
         );
         return;
@@ -756,11 +755,11 @@ class AppState extends ChangeNotifier {
       return false;
     }
     if (data.length > 65536 || utf8.encode(data).length > 65536) {
-      _alert('Input exceeds 64 KiB. Send a smaller selection.');
+      _alert('This input is larger than 64 KiB. Send a smaller selection.');
       return false;
     }
     if (_inputs.count >= 1024) {
-      _alert('Waiting for the host to confirm earlier input.');
+      _alert('Wait for the host to confirm earlier input.');
       return false;
     }
     final id = newId();
@@ -789,7 +788,7 @@ class AppState extends ChangeNotifier {
     _requests[id] = Timer(const Duration(seconds: 12), () {
       _requests.remove(id);
       _alert(
-        'The host did not confirm the request. Check the session list before trying again.',
+        'DERMINAL got no confirmation for your session request. Check the session list before you try again.',
       );
       request('list');
     });
@@ -825,7 +824,7 @@ class AppState extends ChangeNotifier {
     try {
       final offer = PairOffer.parse(raw);
       pairing = true;
-      pairProgress = 'Connecting to ${offer.hostName}…';
+      pairProgress = 'DERMINAL is connecting to ${offer.hostName}.';
       _changed();
       link = await HostLink.open(
         offer.endpoint,
@@ -834,7 +833,7 @@ class AppState extends ChangeNotifier {
       if (epoch != _pairEpoch || _disposed) return;
       _pairLink = link;
       final host = await link.pair(offer, name, () {
-        pairProgress = 'Approve this phone in DERMINAL on the PC.';
+        pairProgress = 'Choose "Approve device" in DERMINAL on your PC.';
         _changed();
       });
       if (epoch != _pairEpoch || _disposed) return;
@@ -849,11 +848,10 @@ class AppState extends ChangeNotifier {
       if (epoch != _pairEpoch || _disposed) return;
       _alert(switch (error) {
         HostFailure(:final message) => message,
-        FormatException() =>
-          'Scan a valid DERMINAL QR code from the Windows app.',
+        FormatException() => 'Scan the pairing QR code in DERMINAL on your PC.',
         HandshakeException() =>
           'The host certificate does not match this QR code.',
-        _ => 'Pairing could not finish. Check Tailscale and get a new code from the PC.',
+        _ => 'Pairing failed. Check your Tailscale connection. Get a new code on your PC.',
       });
     } finally {
       if (identical(_pairLink, link)) _pairLink = null;
@@ -907,14 +905,16 @@ class AppState extends ChangeNotifier {
     status = LinkStatus.unpaired;
     statusDetail = null;
     if (revoked) {
-      _alert('This phone was revoked on the host. Pair it again to reconnect.');
+      _alert(
+        'The host revoked access for this device. Pair it again to reconnect.',
+      );
     }
     _changed();
     try {
       await _storage.delete(key: 'pairedHost');
       _flushView();
     } catch (_) {
-      _alert('Could not remove the host from secure storage.');
+      _alert('DERMINAL could not remove the saved host from secure storage.');
     }
   }
 
@@ -991,7 +991,7 @@ class AppState extends ChangeNotifier {
       action.then<void>(
         (_) {},
         onError: (Object _) {
-          _alert('A preference could not be saved.');
+          _alert('DERMINAL could not save this preference.');
         },
       ),
     );
@@ -1011,7 +1011,7 @@ class AppState extends ChangeNotifier {
     try {
       await link.close();
     } catch (_) {
-      // A dead connection may not complete a graceful WebSocket close.
+      // The WebSocket close handshake can fail after a disconnect.
     }
   }
 

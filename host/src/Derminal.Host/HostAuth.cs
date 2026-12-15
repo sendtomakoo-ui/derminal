@@ -117,7 +117,7 @@ internal sealed class PairingCodes
                 }
             }
 
-            // Keep at most the most recent 64 still-valid offers from the local user.
+            // Keep the local user's 64 newest unexpired pairing offers.
             if (_offers.Count >= 64)
             {
                 _offers.Remove(_offers.MinBy(static x => x.Value).Key);

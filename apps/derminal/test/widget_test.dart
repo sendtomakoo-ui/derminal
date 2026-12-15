@@ -50,7 +50,7 @@ void main() {
         home: MobileWorkspace(app: app),
       ),
     );
-    expect(find.text('Scan pairing QR'), findsOneWidget);
+    expect(find.text('Scan QR code'), findsOneWidget);
     expect(find.text('New session'), findsNothing);
   });
 
@@ -67,8 +67,8 @@ void main() {
           home: MobileWorkspace(app: app),
         ),
       );
-      expect(find.text('Reconnect now'), findsOneWidget);
-      expect(find.text('Scan pairing QR'), findsNothing);
+      expect(find.text('Reconnect'), findsOneWidget);
+      expect(find.text('Scan QR code'), findsNothing);
       expect(find.text('New session'), findsNothing);
     },
   );

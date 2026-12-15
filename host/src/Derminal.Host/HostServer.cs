@@ -13,7 +13,7 @@ namespace Derminal.Host;
 internal sealed class HostServer(HostProtocol protocol, SessionManager sessions, HostLog log, byte[] localToken,
     IPEndPoint? testRemoteEndpoint = null)
 {
-    // Only the in-process integration test constructs this override; no process setting can supply it.
+    // Only the integration test passes an endpoint here. Host settings cannot override the listener address.
     private readonly IPEndPoint? _testRemote = testRemoteEndpoint is null ? null :
         IPAddress.IsLoopback(testRemoteEndpoint.Address) ? new(testRemoteEndpoint.Address, testRemoteEndpoint.Port) :
         throw new ArgumentOutOfRangeException(nameof(testRemoteEndpoint), "The test listener must be loopback.");
@@ -76,7 +76,7 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            // Host stop also tears down the tailnet listener.
+            // Stop the tailnet listener when the host shuts down.
         }
         finally
         {
@@ -97,7 +97,7 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
         }
         catch (OperationCanceledException) when (timer.IsCancellationRequested)
         {
-            // WSS peers cannot hold a listener open during network change or logout.
+            // Do not wait longer than three seconds for clients to disconnect.
         }
         finally
         {
@@ -112,7 +112,7 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
             Args = [],
             ContentRootPath = AppContext.BaseDirectory,
         });
-        // No ambient ASPNETCORE_/appsettings endpoint configuration can add a listener.
+        // Ignore ASPNETCORE_ variables and appsettings files so only this code can add a listener.
         builder.Configuration.Sources.Clear();
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel(options =>
@@ -173,7 +173,7 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
             }
             catch (JsonException)
             {
-                // Invalid hook JSON never reaches the status engine.
+                // Reject invalid hook JSON without updating the session status.
             }
 
             context.Response.StatusCode = StatusCodes.Status400BadRequest;

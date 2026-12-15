@@ -75,7 +75,7 @@ class OutputOffset {
 
   void reset(int from) => next = from;
 
-  /// Null means the frame is ahead of the next byte and needs replay.
+  /// A null result means there is a gap before this frame. Request a replay.
   List<int>? accept(int offset, List<int> bytes) {
     if (offset > next) return null;
     final overlap = next - offset;

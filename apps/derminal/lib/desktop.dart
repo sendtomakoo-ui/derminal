@@ -79,7 +79,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Windows could not initialize the interface controls.',
+                'DERMINAL could not set up the window or tray controls.',
               ),
             ),
           );
@@ -115,14 +115,16 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     }
 
     add('Show DERMINAL', _show);
-    add('Quit interface (keep host running)', _quit);
+    add('Quit app only', _quit);
     menu.addSeparator();
-    add('Stop host and sessions…', () {
+    add('Stop host', () {
       _show();
       unawaited(_stop());
     }, stop: true);
     icon.icon = image;
-    icon.setTooltip('DERMINAL — closing the window keeps the host running');
+    icon.setTooltip(
+      'The host keeps running when you close the DERMINAL window.',
+    );
     icon.setContextMenu(menu);
     icon.setContextMenuTrigger(tray.ContextMenuTrigger.rightClicked);
     icon.addListener((event) {
@@ -154,8 +156,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     try {
       if (await confirmAction(
         context,
-        'Stop DERMINAL Host?',
-        'This ends the host’s live terminals and disconnects all devices. To leave sessions running, quit only the interface.',
+        'Stop the host?',
+        'The host will stop its live terminals. All devices will disconnect. To keep sessions running, quit the app instead.',
         'Stop host',
       )) {
         app.stopHost();
@@ -288,13 +290,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       ],
       if (app.sessions.length > 1 && app.current != null) ...[
         (
-          'Split side by side',
+          'Split into columns',
           null,
           Icons.vertical_split,
           () => unawaited(_split(true)),
         ),
         (
-          'Split above and below',
+          'Split into rows',
           null,
           Icons.horizontal_split,
           () => unawaited(_split(false)),
@@ -326,7 +328,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
         () => unawaited(showDiscovery(context, app)),
       ),
       (
-        'Pair a phone',
+        'Pair a device',
         null,
         Icons.qr_code,
         () => unawaited(showPairing(context, app)),
@@ -382,11 +384,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
               TextButton.icon(
                 onPressed: () => showPairing(context, app),
                 icon: Icon(Icons.phone_android, size: 15, color: c.signal),
-                label: Text('Pair request (${app.pendingPairs.length})'),
+                label: Text('Pairing requests (${app.pendingPairs.length})'),
               )
             else
               ToolButton(
-                'Pair a phone',
+                'Pair a device',
                 Icons.qr_code,
                 () => showPairing(context, app),
                 dense: true,
@@ -419,8 +421,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
               ),
               ToolButton(
                 _trayIcon != null
-                    ? 'Hide window to tray (keeps sessions running)'
-                    : 'Quit interface (keeps host running)',
+                    ? 'Hide the window in the tray. Sessions keep running.'
+                    : 'Quit the app. The host keeps running.',
                 Icons.close,
                 _hideOrClose,
                 dense: true,
@@ -578,13 +580,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                 dense: true,
               ),
               ToolButton(
-                'Split side by side',
+                'Split into columns',
                 Icons.vertical_split,
                 app.sessions.length > 1 ? () => _split(true) : null,
                 dense: true,
               ),
               ToolButton(
-                'Split above and below',
+                'Split into rows',
                 Icons.horizontal_split,
                 app.sessions.length > 1 ? () => _split(false) : null,
                 dense: true,
@@ -708,10 +710,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ? 'No terminal open'
             : app.status == LinkStatus.stopped
             ? 'Host stopped'
-            : 'Connecting to DERMINAL Host',
+            : 'Connecting to the host',
         message: app.online
-            ? 'Start a session or open an existing terminal from the sidebar.'
-            : app.statusDetail ?? 'The Windows host owns your sessions.',
+            ? 'Start a session or open one from the sidebar.'
+            : app.statusDetail ?? 'The host runs your sessions on this PC.',
         action: app.online
             ? FilledButton.icon(
                 onPressed: () => newSession(context, app),
@@ -724,9 +726,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ? OutlinedButton(
                 onPressed: app.retryNow,
                 child: Text(
-                  app.status == LinkStatus.stopped
-                      ? 'Start host'
-                      : 'Reconnect now',
+                  app.status == LinkStatus.stopped ? 'Start host' : 'Reconnect',
                 ),
               )
             : null,
@@ -799,9 +799,9 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     final remote = switch (app.remoteListening) {
       true =>
         app.remoteAddress == null
-            ? 'Tailscale listening'
+            ? 'Listening on Tailscale'
             : 'Tailscale ${app.remoteAddress}',
-      false => 'Tailscale not listening',
+      false => 'Not listening on Tailscale',
       null => 'Tailscale status unavailable',
     };
     return Material(
@@ -840,12 +840,12 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   child: Text(
                     app.status == LinkStatus.stopped
                         ? 'Start host'
-                        : 'Reconnect now',
+                        : 'Reconnect',
                   ),
                 )
               else
                 Text(
-                  'Window close keeps sessions running',
+                  'Sessions keep running when you close the window.',
                   style: TextStyle(color: c.muted, fontSize: 11),
                 ),
             ],

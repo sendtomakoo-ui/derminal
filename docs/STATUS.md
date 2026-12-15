@@ -1,32 +1,74 @@
-# DERMINAL build status (coordinator handoff, 2026-12-14)
+# DERMINAL build status
 
-Source of truth for the plan: `docs/ARCHITECTURE.md`. Wire fields: `docs/PROTOCOL.md` (written from host code).
+Coordinator handoff for 2026-12-14. `docs/ARCHITECTURE.md` defines the plan. `docs/PROTOCOL.md` documents the wire fields from the host code.
 
-## Toolchain (all outside PATH, no global edits)
-- Flutter 3.50.3 stable: `Z:/DEVTOOLS/flutter/bin/flutter.bat`; Android SDK `Z:/DEVTOOLS/android-sdk` (platforms 35/36/37, build-tools 35/36).
-- Inno Setup 7.1.1: `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. JDK 21 keytool: `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
-- .NET 10.0.301 SDK. VS Build Tools 2022 + ATL component (added, user-approved UAC).
-- Windows Developer Mode ON (user-approved) for Flutter plugin symlinks.
-- Tailscale 1.92.5 on PC logged in: 100.91.143.117 (host fraudkuna). Phone: not yet on tailnet (status lists only the PC).
-- GitHub CLI authed as Xaii-SR (keyring, repo scope). No remote repo created yet; create PRIVATE after first green build.
-- POK configured for Z:/DERMINAL (`.pok/project.json`). `/unslop` is disable-model-invocation: user must type it.
+## Toolchain
 
-## Workers (background agents)
-- host-sol (Sol, owns host/): DONE first pass. Release build 0 warnings, 38/38 xUnit pass, publishes OK, live ConPTY smoke passed, hook merge with user hooks verified. IN PROGRESS: loopback WSS integration tests (pairing, HMAC auth, rate limit, revoke, read-only, take_control, dedupe, reset), `--status`/`--shutdown`, hook latency + `"async": true` check, protocol additions (remoteAddress, approvedDirs for remote, pair_closed).
-- app-sol (Sol, owns apps/derminal + assets/): Windows release builds (`build/windows/x64/runner/Release/derminal.exe`), close-to-tray verified, analyzer clean, 12 tests pass. APK builds but is DEBUG-signed: must change build.gradle.kts:8 to read `DERMINAL_KEY_PROPERTIES` env var (sent). Also: confirm junction workaround removed; real integration test against published host not yet done. Foreground service intentionally omitted.
-- pack-terra (owns packaging/, scripts/build-release.ps1, releases/*.md): DONE. Parse checks pass; ISCC + full build not yet run.
+The tools are outside PATH. Setup made no global edits.
+
+- Flutter 3.50.3 stable runs from `Z:/DEVTOOLS/flutter/bin/flutter.bat`. The Android SDK at `Z:/DEVTOOLS/android-sdk` includes platforms 35/36/37 and build-tools 35/36.
+- Inno Setup 7.1.1 uses `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. The JDK 21 keytool is at `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
+- The build uses the .NET 10.0.301 SDK and Visual Studio Build Tools 2022. The user approved the User Account Control prompt to add the ATL component.
+- The user approved turning on Windows Developer Mode for Flutter plugin symlinks.
+- The PC runs Tailscale 1.92.5 and is signed in at 100.91.143.117 under the host name fraudkuna. Tailscale lists only the PC. The phone has not joined the network.
+- The active GitHub CLI account is sendtomakoo-ui. The repository at https://github.com/sendtomakoo-ui/derminal is private. The push on 2026-12-14 put origin/main at 03a1c86. The old repository Xaii-SR/derminal is empty and unused. Xaii-SR has an unverified email address. The user can delete the old repository.
+- `.pok/project.json` configures POK for Z:/DERMINAL. The `/unslop` skill uses `disable-model-invocation`. The user must type `/unslop`.
+
+## Background worker reports
+
+### host-sol
+
+Sol owns `host/`.
+
+**DONE**
+
+The worker finished the first pass. The Release build produced 0 warnings. The worker reported 38/38 xUnit tests passing. Publishing succeeded. The live ConPTY smoke test passed. The worker verified that the DERMINAL hooks merge with user hooks.
+
+**IN PROGRESS**
+
+- The worker is writing loopback secure WebSocket integration tests for pairing, HMAC authentication, rate limiting, revocation, read-only access, `take_control`, deduplication, and `reset`.
+- Work continues on `--status` and `--shutdown`.
+- The worker is checking hook latency and `"async": true`.
+- Protocol additions include remoteAddress, approvedDirs for remote clients, and pair_closed.
+
+### app-sol
+
+Sol owns `apps/derminal` and `assets/`. The Windows release builds at `build/windows/x64/runner/Release/derminal.exe`. The worker verified that closing the window sends the app to the tray. The analyzer reported no issues. The worker reported 12 passing tests.
+
+At the time of this report, the APK built but was DEBUG-signed. The coordinator sent the request to change `build.gradle.kts:8` to read the `DERMINAL_KEY_PROPERTIES` environment variable. The worker still needed to confirm removal of the junction workaround and had not run an integration test against the published host. The worker intentionally omitted the foreground service.
+
+### pack-terra
+
+The worker owns `packaging/`, `scripts/build-release.ps1`, and `releases/*.md`.
+
+**DONE**
+
+The parse checks passed. At the time of this report, the worker had not run ISCC or the full build.
 
 ## Signing
-- Release keystore `C:/Users/saiah/.derminal-signing/derminal-release.jks` + `key.properties` (user-only ACL, verified). Cert SHA-256 `30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`. User must back it up.
+
+The release keystore is `C:/Users/saiah/.derminal-signing/derminal-release.jks`. An access control check confirmed that only the user can access the keystore and `key.properties`. The certificate's SHA-256 fingerprint is `30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`. The user must back up the signing files.
 
 ## State at 2026-12-14 23:30
-- releases/ built and verified (hashes OK, APK signed CN=DERMINAL, setup NotSigned). Commit on main; private repo github.com/Xaii-SR/derminal created; push blocked: GitHub account email unverified (user must verify at github.com/settings/emails, then `git push -u origin main`).
-- Open: SHA256SUMS CRLF fix (pack-terra); shared `local` device id causes brief control misattribution between two local clients; not tested: installer install/uninstall, folder picker, active-session close confirm, phone run, cellular, multi-resolution screenshots, Nemotron review, /unslop.
 
-## Next steps (coordinator)
-1. Wait for host-sol + app-sol reports; verify claims (apksigner cert, binaries run).
-2. Run `scripts/build-release.ps1` with `DERMINAL_KEY_PROPERTIES` set; verify releases/ artifacts, SHA256SUMS, Authenticode (expected NotSigned).
-3. Install via setup exe, launch, create a real Claude session, screenshot at required resolutions.
-4. Independent review: `reviewer` (Nemotron) on host security code; `/unslop` pass on UI text + docs (user types it).
-5. Once Tailscale logged in on PC + phone: real pairing + cellular test (needs physical phone; adb shows no device).
-6. Create private GitHub repo, commit, push.
+The build produced the files in `releases/`. Their hashes passed verification. The APK signer was CN=DERMINAL. The installer returned NotSigned. The push went to the private repository at github.com/sendtomakoo-ui/derminal. The SHA256SUMS line ending fix for CRLF is complete.
+
+**Open:** Two local clients share the `local` device ID. One client can briefly appear to control a session that the other controls.
+
+**Not tested:**
+
+- Installing and uninstalling DERMINAL with the installer.
+- The folder picker and the confirmation before closing an active session.
+- Running the app on a phone, using cellular, and taking screenshots at multiple resolutions.
+- The Nemotron review.
+
+The user ran /unslop on 2026-12-14. Workers rewrote prose, UI text, and comments in 37 files. Host: format, build, and 41 tests passed. App: format, analyze, and 13 tests passed. Nobody checked the new UI text by hand.
+
+## Coordinator next steps
+
+1. Wait for the host-sol and app-sol reports. Check the apksigner certificate and run the binaries to verify the claims.
+2. Run `scripts/build-release.ps1` with `DERMINAL_KEY_PROPERTIES` set. Verify the `releases/` artifacts, SHA256SUMS, and Authenticode status. Expect NotSigned.
+3. Run the setup executable, then launch DERMINAL and create a real Claude session. Take screenshots at the required resolutions.
+4. Use `reviewer` for an independent Nemotron review of the host security code. The user must type `/unslop` for the pass on interface text and documentation.
+5. Sign in to Tailscale on the PC and phone before testing pairing and cellular access. The test needs a physical phone. adb shows no device.
+6. Done: the private repository exists and main is pushed.

@@ -1,79 +1,103 @@
 # DERMINAL wire protocol v1
 
-This is the client-facing reference for the .NET host. JSON property names and `t` values are case-sensitive. `uuid` means a non-nil UUID string in `8-4-4-4-12` form. `timestamp` is an ISO 8601 string with a UTC offset. An optional response field (`?`) is omitted when unavailable, not serialized as `null`. Unless specified, a field is required. Text messages are JSON; binary messages are terminal output. WebSocket permessage-deflate is negotiated when the client offers it; authentication and pairing responses are not compressed.
+Clients exchange JSON text messages with the .NET host. Binary messages carry terminal output. JSON property names and `t` values are case-sensitive.
+
+`uuid` means a non-nil UUID string in `8-4-4-4-12` form. `timestamp` means an ISO 8601 string with a UTC offset. Fields are required unless marked otherwise. A `?` marks an optional field. If an optional response field has no value, the host omits it rather than sending `null`.
+
+The host negotiates WebSocket permessage-deflate when the client offers it. The host never compresses authentication or pairing responses.
 
 ## Endpoints and authentication
 
-- Windows: read `%LOCALAPPDATA%/DERMINAL/host.json`, `{port: integer, token: string}` (no PID). Base64-decode `token`, unprotect with Windows DPAPI `CurrentUser` and no optional entropy, then decode as UTF-8 to obtain the bearer token. Connect to `ws://127.0.0.1:<port>/v1`. Send `local_auth` first; there is no local `hello`. Re-read the file after a host restart.
-- Remote: `wss://<Tailscale-IPv4>:47821/v1`, bound only to an active Tailscale adapter's IPv4 in `100.64.0.0/10`, never to a wildcard or LAN address. The host checks for changes every 15 seconds and removes the listener if the adapter has no usable IPv4. Pin the leaf certificate's SHA-256 fingerprint from the pairing URI before sending credentials. After `hello`, send `auth` or `pair_request` as the first client message. For `auth`, calculate HMAC-SHA256 with the device's raw 32-byte secret over UTF-8 `derminal-auth-v1|<deviceId>|<nonce>`, using the exact `deviceId` sent on the wire and the exact `nonce` received. Encode the 32-byte MAC as hex (either case) or standard base64. A failed handshake gets `auth_fail`; five failures in 60 seconds block that IP for five minutes (HTTP 429 at the upgrade).
-- Local HTTP management: `GET /status` with `Authorization: Bearer <token>` returns `{version: string, running: true, sessions: integer}` (live session count). `POST /shutdown` with the same authorization returns HTTP 204 and initiates graceful shutdown. These routes are not available on the remote listener. The local per-session hook POST route `/hook/<sid>` additionally uses a distinct per-session bearer token and accepts `{event: string, payload: object}` with `payload.hook_event_name` matching `event`; it is not a public client API.
+### Windows clients
 
-## Client → host
+Read `%LOCALAPPDATA%/DERMINAL/host.json`. It contains `{port: integer, token: string}` and no process ID. Base64-decode `token`. Unprotect the result with the Windows Data Protection API using `CurrentUser` and no optional entropy. Decode the result as UTF-8 to get the bearer token.
 
-| `t` | Fields | Result / restrictions |
+Connect to `ws://127.0.0.1:<port>/v1`. Send `local_auth` first. The local host does not send `hello`. Read the file again after a host restart.
+
+### Remote clients
+
+The host binds `wss://<Tailscale-IPv4>:47821/v1` only to an active Tailscale adapter's IPv4 address in `100.64.0.0/10`. It never binds to a wildcard or local network address. The host checks for address changes every 15 seconds. It removes the listener if the adapter has no usable IPv4 address.
+
+Before sending credentials, pin the leaf certificate's SHA-256 fingerprint from the pairing URI. After `hello`, send `auth` or `pair_request` as the first client message.
+
+For `auth`, use the device's raw 32-byte secret as the HMAC-SHA256 key. Authenticate the UTF-8 bytes of `derminal-auth-v1|<deviceId>|<nonce>`. Use the exact `deviceId` you send and the exact `nonce` you receive. Encode the 32-byte authentication code as uppercase or lowercase hex, or as standard base64.
+
+The host replies to a failed handshake with `auth_fail`. After five failures from one IP address in 60 seconds, it blocks that address for five minutes. Blocked upgrades return HTTP 429.
+
+### Local HTTP management
+
+`GET /status` with `Authorization: Bearer <token>` returns `{version: string, running: true, sessions: integer}`. The session count includes only live sessions. `POST /shutdown` with the same authorization returns HTTP 204 and starts a graceful shutdown. The remote listener does not serve these routes.
+
+The host also has a local POST route for hooks at `/hook/<sid>`. It uses a distinct bearer token for each session. It accepts `{event: string, payload: object}` and requires `payload.hook_event_name` to match `event`. This route is not a public client API.
+
+## Messages from client to host
+
+| `t` | Fields | Result and restrictions |
 |---|---|---|
-| `local_auth` | `token: string` | Loopback first message; `auth_ok` or `auth_fail`. |
-| `auth` | `deviceId: uuid`, `mac: string` | Remote first message after `hello`; `auth_ok` or `auth_fail`. |
-| `pair_request` | `code: string`, `deviceName: string` (1–128 chars, not blank), `platform: string` (1–32 chars), `secret: string` (base64 of exactly 32 bytes) | Remote first message after `hello`. The code is consumed before validating request details. The pairing WebSocket closes after `pair_result`; reconnect to authenticate. |
-| `list` | — | `sessions`. |
-| `discover` | — | `discovered`. |
-| `subscribe` | `sid: uuid`, `from: u64` | `from` is the next needed byte, 0 for replay. Terminal binary frames; `reset` first if needed. |
-| `unsubscribe` | `sid: uuid` | Stops replay and streaming; no reply. |
-| `input` | `sid: uuid`, `id: uuid`, `data: string` | Max 65,536 UTF-8 bytes. Controller only. `ack` or `nack`; duplicate accepted IDs are acknowledged without writing again. Send Ctrl+C as `"\u0003"`. |
-| `resize` | `sid: uuid`, `cols: integer`, `rows: integer` | Controller only; bounds 1–4096. Success broadcasts `session_update`. |
-| `take_control` | `sid: uuid` | Writable clients only; success broadcasts `session_update`. |
-| `create` | `id: string` (1–128 chars), `cwd: string`, `title?: string` (≤256 chars), `group?: string` (≤128 chars) | `created` or correlated `error`. Writable only; remote cwd must be approved. |
-| `resume` | `id: string` (1–128 chars), `claudeSessionId: uuid`, `cwd: string`, `title?: string`, `group?: string` | `created` or correlated `error`. Writable only. Refused if the ID is live. Remote cwd must be approved and match the conversation cwd. |
-| `rename` | `sid: uuid`, `value: string` (1–256 chars, not blank) | Writable only; broadcasts `session_update`. |
-| `pin` | `sid: uuid`, `value: boolean` | Writable only; broadcasts `session_update`. |
-| `set_group` | `sid: uuid`, `value: string` (≤128 chars; empty clears) | Writable only; broadcasts `session_update`. |
-| `close` | `sid: uuid`, `force: boolean` | Writable only. With `force: false`, refuses `working` or `approval`; successful removal broadcasts `session_removed`. |
-| `pair_offer` | — | Local only; response `pair_offer` or `error`. |
-| `pair_decide` | `requestId: uuid`, `approve: boolean`, `readOnly?: boolean` | Local only; `readOnly` required when approving. Sends `pair_result` to the phone. |
-| `devices` | — | Local only; `devices`. |
-| `revoke` | `deviceId: uuid` | Local only; refreshes `devices`, sends `revoked` to the affected peer(s), and closes those connections. |
-| `set_readonly` | `deviceId: uuid`, `value: boolean` | Local only; refreshes `devices` and sends the affected peer(s) updated `auth_ok`. Setting true releases their control leases. |
-| `settings_get` | — | Local only; `settings`. |
-| `settings_set` | `approvedDirs?: string[]`, `scrollbackBytes?: integer`, `startup?: boolean` | Local only; pushes `settings` to authenticated peers. Omitted keys retain their values. At most 128 canonical, existing approved directories; scrollback 1–67,108,864 bytes for new sessions (default 4,194,304). `startup` sets the Windows login startup entry. |
-| `stop_host` | — | Local only; gracefully stops the host and closes all sockets. No acknowledgment. |
-| `audit` | `limit?: integer` | Local only; `audit`. Defaults to 100; clamped to 1–500. |
+| `local_auth` | `token: string` | Send this first on loopback. The host replies with `auth_ok` or `auth_fail`. |
+| `auth` | `deviceId: uuid`, `mac: string` | Send this first after a remote `hello`. The host replies with `auth_ok` or `auth_fail`. |
+| `pair_request` | `code: string`, `deviceName: string` (1–128 chars, not blank), `platform: string` (1–32 chars), `secret: string` (base64 of exactly 32 bytes) | Send this first after a remote `hello`. The host consumes the code before it validates the request details. The pairing WebSocket closes after `pair_result`. Reconnect to authenticate. |
+| `list` | — | The host replies with `sessions`. |
+| `discover` | — | The host replies with `discovered`. |
+| `subscribe` | `sid: uuid`, `from: u64` | Set `from` to the next byte the client needs. Use 0 for replay. The host sends terminal output in binary frames, with `reset` first if needed. |
+| `unsubscribe` | `sid: uuid` | The host stops replay and streaming without a reply. |
+| `input` | `sid: uuid`, `id: uuid`, `data: string` | Only the controller can send input. The limit is 65,536 UTF-8 bytes. The host replies with `ack` or `nack`. If it already accepted the ID, it acknowledges it without writing the input again. Send Ctrl+C as `"\u0003"`. |
+| `resize` | `sid: uuid`, `cols: integer`, `rows: integer` | Only the controller can resize. Both dimensions must be in the range 1–4096. On success the host broadcasts `session_update`. |
+| `take_control` | `sid: uuid` | The client needs write access. On success the host broadcasts `session_update`. |
+| `create` | `id: string` (1–128 chars), `cwd: string`, `title?: string` (≤256 chars), `group?: string` (≤128 chars) | The client needs write access. A remote `cwd` must be on the approved list. The host replies with `created` or a correlated `error`. |
+| `resume` | `id: string` (1–128 chars), `claudeSessionId: uuid`, `cwd: string`, `title?: string`, `group?: string` | The client needs write access. The host refuses to resume a live ID. A remote `cwd` must be approved and match the conversation `cwd`. The host replies with `created` or a correlated `error`. |
+| `rename` | `sid: uuid`, `value: string` (1–256 chars, not blank) | The client needs write access. The host broadcasts `session_update`. |
+| `pin` | `sid: uuid`, `value: boolean` | The client needs write access. The host broadcasts `session_update`. |
+| `set_group` | `sid: uuid`, `value: string` (≤128 chars; empty clears) | The client needs write access. The host broadcasts `session_update`. |
+| `close` | `sid: uuid`, `force: boolean` | The client needs write access. With `force: false`, the host refuses to close a `working` or `approval` session. On removal it broadcasts `session_removed`. |
+| `pair_offer` | — | Only local clients can request an offer. The host replies with `pair_offer` or `error`. |
+| `pair_decide` | `requestId: uuid`, `approve: boolean`, `readOnly?: boolean` | Only local clients can decide a request. Include `readOnly` when approving. The host sends `pair_result` to the phone. |
+| `devices` | — | Only local clients can request the `devices` reply. |
+| `revoke` | `deviceId: uuid` | Only local clients can revoke a device. The host refreshes `devices`, sends `revoked` to each affected peer, and closes those connections. |
+| `set_readonly` | `deviceId: uuid`, `value: boolean` | Only local clients can change this permission. The host refreshes `devices` and sends each affected peer an updated `auth_ok`. Setting the value to true releases those peers' control leases. |
+| `settings_get` | — | Only local clients can request the `settings` reply. |
+| `settings_set` | `approvedDirs?: string[]`, `scrollbackBytes?: integer`, `startup?: boolean` | Only local clients can change settings. The host sends `settings` to authenticated peers. Omitted keys keep their values. The approved list accepts at most 128 canonical paths to existing directories. Scrollback for new sessions has a range of 1–67,108,864 bytes and a default of 4,194,304. `startup` sets the Windows login startup entry. |
+| `stop_host` | — | Only local clients can stop the host. The host shuts down gracefully and closes all sockets without an acknowledgment. |
+| `audit` | `limit?: integer` | Only local clients can request the `audit` reply. The limit defaults to 100. The host clamps it to 1–500. |
 | `ping` | `ts: any JSON value` | `pong` echoes `ts` unchanged. |
 
-Session `cwd` must be a fully-qualified, existing Windows directory (client input ≤4096 chars). Remote allowlisting checks normalized/canonical paths, including junction resolution. Write access via the protocol is not a Claude permission or filesystem sandbox. Mutating requests not explicitly listing a success reply may produce only their associated broadcast or error.
+Set session `cwd` to a fully qualified Windows directory that exists. The path the client sends must be ≤4096 characters. For remote clients, the host resolves junctions and checks the normalized, canonical path against the approved list. Protocol write access does not grant Claude permissions or provide a filesystem sandbox.
 
-## Host → client
+If a request changes state and lists no success reply, its broadcast or error can be the only response.
+
+## Messages from host to client
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `hello` | `nonce: string`, `hostName: string`, `version: string` | Remote only. The nonce is 32 random bytes encoded as 64 hex characters; use that string verbatim. |
-| `auth_ok` | `deviceId: string`, `readOnly: boolean`, `approvedDirs?: string[]` | `deviceId` is `local` or the paired device UUID. `approvedDirs` is present on remote auth only (possibly empty). An `auth_ok` after login updates the device permission. |
-| `auth_fail` | — | Authentication failure; socket closes. |
-| `sessions` | `items: SessionItem[]` | `list` response. |
-| `session_update` | `item: SessionItem` | Full session upsert, including control or status updates. May arrive before the corresponding `created`. |
-| `session_removed` | `sid: uuid` | Remove session; subscription is removed too. |
-| `discovered` | `live: LiveSession[]`, `resumable: ResumableSession[]` | Discovered external processes and stored conversations. |
-| `created` | `id: string`, `sid: uuid` | Correlates to `create` or `resume`. |
-| `reset` | `sid: uuid`, `from: u64` | Clear that terminal, set the next expected offset to `from`, then consume replay. May follow stale/invalid offsets or slow consumption. |
-| `ack` | `id: uuid` | Input accepted (or previously accepted with that ID). |
-| `nack` | `id: uuid`, `reason: string` | The input was not accepted. |
-| `pair_offer` | `uri: string`, `expiresAt: timestamp` | The URI is `derminal://pair?h=<IPv4>&p=47821&fp=<lowercase SHA-256 hex>&c=<base32 code>&n=<escaped hostname>`. Code has 128 bits and a five-minute lifetime. |
-| `pair_pending` | `requestId: uuid`, `deviceName: string`, `platform: string` | Request for a local user's decision. |
-| `pair_closed` | `requestId: uuid` | Local broadcast when the request is decided, disconnects, or times out. Dismiss any corresponding prompt. |
-| `pair_result` | `ok: boolean`, `deviceId?: uuid`, `readOnly?: boolean` | The optional fields are present only on success; the pairing socket then closes. |
-| `devices` | `items: DeviceItem[]` | Local response or automatic update. |
-| `settings` | `approvedDirs: string[]`, `scrollbackBytes?: integer`, `startup?: boolean`, `remoteAddress?: string` | Local snapshot always has `scrollbackBytes` and `startup`; `remoteAddress` is the currently bound Tailnet IPv4 and is omitted when unavailable. Sent locally on listener changes. Remote settings pushes contain only `approvedDirs`. |
-| `audit` | `items: AuditItem[]` | Local only; newest first. |
-| `pong` | `ts: any JSON value` | Echo of `ping.ts`. |
-| `error` | `reason: string`, `id?: string` | Request rejected. `id` is only a valid `create` or `resume` correlation ID. |
-| `revoked` | — | The paired device was removed; socket closes. |
+| `hello` | `nonce: string`, `hostName: string`, `version: string` | Only remote clients receive this message. The host encodes 32 random bytes as 64 hex characters. Use that nonce string verbatim. |
+| `auth_ok` | `deviceId: string`, `readOnly: boolean`, `approvedDirs?: string[]` | `deviceId` is `local` or the paired device UUID. Only remote authentication includes `approvedDirs`, which can be empty. An `auth_ok` after login updates the device's permission. |
+| `auth_fail` | — | Authentication failed. The socket closes. |
+| `sessions` | `items: SessionItem[]` | The host sends this in reply to `list`. |
+| `session_update` | `item: SessionItem` | Add or replace the full session item, including control or status changes. The update can arrive before the corresponding `created`. |
+| `session_removed` | `sid: uuid` | Remove the session. Its subscription ends too. |
+| `discovered` | `live: LiveSession[]`, `resumable: ResumableSession[]` | The host lists the external processes and stored conversations it found. |
+| `created` | `id: string`, `sid: uuid` | Match this reply to the `create` or `resume` request. |
+| `reset` | `sid: uuid`, `from: u64` | Clear that terminal and set the next expected offset to `from` before reading the replay. A stale or invalid offset or a slow reader can cause a reset. |
+| `ack` | `id: uuid` | The host accepted the input now or on an earlier request with that ID. |
+| `nack` | `id: uuid`, `reason: string` | The host did not accept the input. |
+| `pair_offer` | `uri: string`, `expiresAt: timestamp` | The URI is `derminal://pair?h=<IPv4>&p=47821&fp=<lowercase SHA-256 hex>&c=<base32 code>&n=<escaped hostname>`. The code has 128 bits and expires after five minutes. |
+| `pair_pending` | `requestId: uuid`, `deviceName: string`, `platform: string` | Ask the local user to approve or deny the request. |
+| `pair_closed` | `requestId: uuid` | The host notifies local clients when the user decides, the requester disconnects, or the request times out. Dismiss the matching prompt. |
+| `pair_result` | `ok: boolean`, `deviceId?: uuid`, `readOnly?: boolean` | The host includes the optional fields only on success. The pairing socket closes after the reply. |
+| `devices` | `items: DeviceItem[]` | Local clients receive the device list as a reply or an automatic update. |
+| `settings` | `approvedDirs: string[]`, `scrollbackBytes?: integer`, `startup?: boolean`, `remoteAddress?: string` | The local snapshot always includes `scrollbackBytes` and `startup`. The host includes the bound Tailnet IPv4 address in `remoteAddress` and omits it when unavailable. It sends a local snapshot when the listener changes. Remote updates contain only `approvedDirs`. |
+| `audit` | `items: AuditItem[]` | Only local clients receive audit items, newest first. |
+| `pong` | `ts: any JSON value` | The host echoes `ping.ts`. |
+| `error` | `reason: string`, `id?: string` | The host rejected the request. If present, `id` is a valid `create` or `resume` correlation ID. |
+| `revoked` | — | The host removed the paired device. The socket closes. |
 
 ### Item shapes
 
-- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid`, `title: string`, `cwd: string`, `group: string` (can be empty), `pinned: boolean`, `kind: "managed" | "resumed"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `cols: integer`, `rows: integer`, `offset: u64`. `controller` equals `deviceId` (`local` or UUID), although control belongs to one socket, not every socket using that ID. `offset` is the absolute byte count, not the ring's oldest offset. Model and usage are omitted if no corresponding transcript metadata exists.
-- **LiveSession:** `pid: integer`, `sessionId: uuid`, `cwd: string`, `name?: string`, `status?: string`, `updatedAt?: timestamp`, `kind?: string`. `status` and `kind` come from Claude's own process registry and are not DERMINAL enums. These sessions cannot be attached.
-- **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string` (first user prompt preview, up to 512 chars), `mtime: timestamp`.
-- **DeviceItem:** `deviceId: uuid`, `deviceName: string`, `platform: string`, `readOnly: boolean`, `createdAt: timestamp`, `lastSeenAt?: timestamp`. No device secret is transmitted by the host.
-- **AuditItem:** `id: i64`, `at: timestamp`, `event: string`, `deviceId?: string`, `sid?: uuid`, `ip?: string`. Events: `pair_offer`, `pair_approved`, `pair_denied`, `auth_failure`, `connect`, `disconnect`, `revoked`, `read_only_changed`, `control_taken`, `control_released`.
+- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Only one socket holds control. Other sockets with that ID do not share it. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
+- **LiveSession:** `pid: integer`, `sessionId: uuid`, `cwd: string`, `name?: string`, `status?: string`, `updatedAt?: timestamp`, `kind?: string`. Claude's process registry supplies `status` and `kind`. Neither field uses a DERMINAL enum. Clients cannot attach to these sessions.
+- **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string`, `mtime: timestamp`. The prompt previews the first user prompt in up to 512 characters.
+- **DeviceItem:** `deviceId: uuid`, `deviceName: string`, `platform: string`, `readOnly: boolean`, `createdAt: timestamp`, `lastSeenAt?: timestamp`. The host never sends the device secret.
+- **AuditItem:** `id: i64`, `at: timestamp`, `event: string`, `deviceId?: string`, `sid?: uuid`, `ip?: string`. The event values are: `pair_offer`, `pair_approved`, `pair_denied`, `auth_failure`, `connect`, `disconnect`, `revoked`, `read_only_changed`, `control_taken`, `control_released`.
 
 ### Reasons
 
@@ -87,10 +111,10 @@ Session `cwd` must be a fully-qualified, existing Windows directory (client inpu
 
 ## Binary terminal output
 
-Each binary WebSocket message is `01 | session UUID (16 bytes, RFC 4122 network order) | absolute offset (8 bytes, unsigned big-endian) | raw terminal bytes`. Example: session `00112233-4455-6677-8899-aabbccddeeff`, offset 2, bytes `ABC`:
+Each binary WebSocket message uses the layout `01 | session UUID (16 bytes, RFC 4122 network order) | absolute offset (8 bytes, unsigned big-endian) | raw terminal bytes`. This example uses session `00112233-4455-6677-8899-aabbccddeeff`, offset 2, and bytes `ABC`:
 
 ```text
 01 00 11 22 33 44 55 66 77 88 99 aa bb cc dd ee ff 00 00 00 00 00 00 00 02 41 42 43
 ```
 
-Do not decode terminal output per frame: UTF-8 characters and escape sequences may span messages. After attaching, subscribe at the next expected byte; a reset supersedes the previously tracked offset. Unacknowledged input is unconfirmed; do not auto-resend it on reconnect.
+Do not decode terminal output one frame at a time. UTF-8 characters and escape sequences can span messages. After attaching, subscribe at the next byte you expect. If the host sends a reset, use its offset in place of the one you tracked. Treat input without an acknowledgment as unconfirmed. Do not resend it automatically when you reconnect.
