@@ -29,4 +29,10 @@ if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed' }
 Get-AuthenticodeSignature .\releases\DERMINAL-Setup-Windows-x64.exe
 ```
 
+Alternatively, from the repository root in Git Bash, verify all three files against the checksum list:
+
+```bash
+(cd releases && sha256sum -c SHA256SUMS.txt)
+```
+
 Compare each computed hash with the corresponding checksum from a trusted source. Check that the APK signer certificate is the expected release certificate, not `CN=Android Debug`; signature verification alone does not establish that the signer is trusted.

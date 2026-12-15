@@ -131,7 +131,7 @@ $checksums = foreach ($path in @($setupPath, $zipPath, $apkPath)) {
     $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($path))"
 }
-[IO.File]::WriteAllLines((Join-Path $releases 'SHA256SUMS.txt'), [string[]]$checksums, (New-Object Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText((Join-Path $releases 'SHA256SUMS.txt'), (($checksums -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 $signature = Get-AuthenticodeSignature -LiteralPath $setupPath
 Write-Output "Installer Authenticode status: $($signature.Status)"
 Write-Output "Release files written to $releases"

@@ -19,6 +19,10 @@ Source of truth for the plan: `docs/ARCHITECTURE.md`. Wire fields: `docs/PROTOCO
 ## Signing
 - Release keystore `C:/Users/saiah/.derminal-signing/derminal-release.jks` + `key.properties` (user-only ACL, verified). Cert SHA-256 `30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`. User must back it up.
 
+## State at 2026-12-14 23:30
+- releases/ built and verified (hashes OK, APK signed CN=DERMINAL, setup NotSigned). Commit on main; private repo github.com/Xaii-SR/derminal created; push blocked: GitHub account email unverified (user must verify at github.com/settings/emails, then `git push -u origin main`).
+- Open: SHA256SUMS CRLF fix (pack-terra); shared `local` device id causes brief control misattribution between two local clients; not tested: installer install/uninstall, folder picker, active-session close confirm, phone run, cellular, multi-resolution screenshots, Nemotron review, /unslop.
+
 ## Next steps (coordinator)
 1. Wait for host-sol + app-sol reports; verify claims (apksigner cert, binaries run).
 2. Run `scripts/build-release.ps1` with `DERMINAL_KEY_PROPERTIES` set; verify releases/ artifacts, SHA256SUMS, Authenticode (expected NotSigned).
