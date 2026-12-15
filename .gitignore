@@ -1,0 +1,10 @@
+releases/*
+!releases/*.md
+.pok/
+.claude/settings.local.json
+host/**/bin/
+host/**/obj/
+*.jks
+*.keystore
+key.properties
+coverage/

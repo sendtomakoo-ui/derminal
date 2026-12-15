@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LaunchTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/derminal_ink</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_derminal_foreground</item>
+        <item name="android:windowBackground">@color/derminal_ink</item>
+    </style>
+</resources>

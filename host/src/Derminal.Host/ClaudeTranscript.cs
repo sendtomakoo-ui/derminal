@@ -1,0 +1,172 @@
+using System.Buffers;
+using System.Text.Json;
+
+namespace Derminal.Host;
+
+internal static class HookStatus
+{
+    public static string? Map(string @event, string? notification) => @event switch
+    {
+        "SessionStart" => "running",
+        "UserPromptSubmit" or "PreToolUse" => "working",
+        "Notification" when notification == "permission_prompt" => "approval",
+        "Notification" when notification == "idle_prompt" => "waiting",
+        "Stop" => "waiting",
+        _ => null,
+    };
+
+    public static string Exit(int code, bool closeRequested) => (code, closeRequested) switch
+    {
+        (_, true) or (unchecked((int)0xC000013A), false) => "stopped",
+        (0, false) => "completed",
+        _ => "error",
+    };
+
+    public static bool IsLive(string status) => status is "starting" or "running" or "working" or "waiting" or "approval";
+}
+
+internal sealed record TokenUsage(long Input, long Output, long CacheRead, long CacheCreate)
+{
+    public static TokenUsage operator +(TokenUsage a, TokenUsage b) => new(
+        a.Input + b.Input, a.Output + b.Output, a.CacheRead + b.CacheRead, a.CacheCreate + b.CacheCreate);
+
+    public static TokenUsage operator -(TokenUsage a, TokenUsage b) => new(
+        a.Input - b.Input, a.Output - b.Output, a.CacheRead - b.CacheRead, a.CacheCreate - b.CacheCreate);
+}
+
+internal sealed class TranscriptStats
+{
+    private readonly Dictionary<string, TokenUsage> _messages = new(StringComparer.Ordinal);
+    public string? Model { get; private set; }
+    public TokenUsage? Usage { get; private set; }
+
+    public void AddLine(ReadOnlySpan<byte> line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line.ToArray());
+            var row = document.RootElement;
+            var message = row.Field("message");
+            if (row.Text("type") != "assistant" || message.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            Model = message.Text("model");
+            var usage = message.Field("usage");
+            if (usage.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            var item = new TokenUsage(ReadCount(usage, "input_tokens"), ReadCount(usage, "output_tokens"),
+                ReadCount(usage, "cache_read_input_tokens"), ReadCount(usage, "cache_creation_input_tokens"));
+            var totals = Usage ?? new TokenUsage(0, 0, 0, 0);
+            // Multiple JSONL rows can carry successive snapshots of one assistant message.
+            if (message.Text("id") is { Length: > 0 } id)
+            {
+                if (_messages.TryGetValue(id, out var previous))
+                {
+                    totals -= previous;
+                }
+
+                _messages[id] = item;
+            }
+
+            Usage = totals + item;
+        }
+        catch (JsonException)
+        {
+            // Malformed rows can't contribute metadata.
+        }
+    }
+
+    private static long ReadCount(JsonElement usage, string name)
+    {
+        var count = usage.Field(name);
+        return count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int result) ? Math.Max(0, result) : 0;
+    }
+}
+
+internal sealed class TranscriptFile(string path)
+{
+    private JsonLines _lines = new(4 * 1024 * 1024);
+    private TranscriptStats _stats = new();
+
+    public string Path { get; } = path;
+
+    public (string? Model, TokenUsage? Usage) Refresh()
+    {
+        try
+        {
+            using var stream = JsonLines.Open(Path);
+            if (stream.Length < _lines.Position)
+            {
+                _lines = new(4 * 1024 * 1024);
+                _stats = new();
+            }
+
+            _lines.Read(stream, 4 * 1024 * 1024, line =>
+            {
+                _stats.AddLine(line.Span);
+                return true;
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Claude may create or replace the file between hooks. Next refresh retries.
+        }
+
+        return (_stats.Model, _stats.Usage);
+    }
+}
+
+internal sealed class JsonLines(int lineLimit)
+{
+    private readonly ArrayBufferWriter<byte> _line = new();
+    private bool _skip;
+    public long Position { get; private set; }
+
+    public static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+    public void Read(Stream stream, int maximumBytes, Func<ReadOnlyMemory<byte>, bool> visit)
+    {
+        stream.Position = Position;
+        byte[] chunk = new byte[8192];
+        int read;
+        while (maximumBytes > 0 && (read = stream.Read(chunk, 0, Math.Min(chunk.Length, maximumBytes))) > 0)
+        {
+            maximumBytes -= read;
+            Position += read;
+            var buffer = chunk.AsSpan(0, read);
+            while (!buffer.IsEmpty)
+            {
+                int end = buffer.IndexOf((byte)'\n');
+                var part = end < 0 ? buffer : buffer[..end];
+                if (!_skip && part.Length <= lineLimit - _line.WrittenCount)
+                {
+                    _line.Write(part);
+                }
+                else
+                {
+                    _skip = true;
+                }
+
+                if (end < 0)
+                {
+                    break;
+                }
+
+                bool keepReading = _skip || _line.WrittenCount == 0 || visit(_line.WrittenMemory);
+                _skip = false;
+                _line.Clear();
+                buffer = buffer[(end + 1)..];
+                if (!keepReading)
+                {
+                    Position -= buffer.Length;
+                    return;
+                }
+            }
+        }
+    }
+}

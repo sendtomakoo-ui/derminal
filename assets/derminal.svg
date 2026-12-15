@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108" role="img" aria-label="DERMINAL">
+  <rect x="4" y="4" width="100" height="100" rx="19" fill="#101317"/>
+  <path d="M28 31H51C72 31 82 39 82 54S72 77 51 77H28" fill="none" stroke="#e1e9ef" stroke-width="7"/>
+  <path d="M30 45l10 9-10 9m19 0h12" fill="none" stroke="#55e5f5" stroke-width="6"/>
+</svg>

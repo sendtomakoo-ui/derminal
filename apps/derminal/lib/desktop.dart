@@ -1,0 +1,1021 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:tray_manager/tray_manager.dart' as tray;
+import 'package:window_manager/window_manager.dart' as wm;
+
+import 'app_state.dart';
+import 'protocol.dart';
+import 'session_tools.dart';
+import 'terminal_pane.dart';
+import 'theme.dart';
+
+class DesktopWorkspace extends StatefulWidget {
+  const DesktopWorkspace({super.key, required this.app});
+  final AppState app;
+
+  @override
+  State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
+}
+
+enum _SessionAction { rename, group, pin, resume, close }
+
+class _DesktopWorkspaceState extends State<DesktopWorkspace> {
+  wm.Window? _window;
+  wm.ListenerId? _listener;
+  tray.TrayIcon? _trayIcon;
+  tray.Menu? _trayMenu;
+  tray.MenuItem? _stopItem;
+  tray.Image? _trayImage;
+  bool _quitting = false;
+  bool _confirmingStop = false;
+  bool _sidebar = true;
+  bool _details = false;
+  bool _full = false;
+  bool _maximized = false;
+  String? _searchSid;
+  final _filter = TextEditingController();
+  double _fraction = .5;
+  AppState get app => widget.app;
+
+  @override
+  void initState() {
+    super.initState();
+    _attachWindow();
+  }
+
+  void _attachWindow() {
+    try {
+      final window = wm.WindowManager.instance.getCurrent();
+      _window = window;
+      if (window == null) return;
+      window.title = 'DERMINAL';
+      window.minimumSize = const Size(760, 460).toNative();
+      window.backgroundColor = DerminalColors.night.ink.toNative();
+      window.titleBarStyle = wm.TitleBarStyle.hidden;
+      window.isWindowControlButtonsVisible = false;
+      _maximized = window.isMaximized;
+      _listener = window.addListener((event) {
+        switch (event) {
+          case wm.WindowCloseRequestedEvent():
+            if (!_quitting && _trayIcon != null) {
+              event.request.cancel();
+              window.hide();
+            }
+          case wm.WindowMaximizedEvent() || wm.WindowRestoredEvent():
+            if (mounted) setState(() => _maximized = window.isMaximized);
+          case wm.WindowEnteredFullScreenEvent() ||
+              wm.WindowExitedFullScreenEvent():
+            if (mounted) setState(() => _full = window.isFullScreen);
+          default:
+            break;
+        }
+      });
+      _attachTray();
+    } catch (_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Windows could not initialize the interface controls.',
+              ),
+            ),
+          );
+        }
+      });
+    }
+  }
+
+  void _attachTray() {
+    final icon = tray.TrayIcon.create();
+    if (icon == null) return;
+    final menu = tray.Menu.create();
+    final image = tray.ImageAsset.fromAsset('assets/derminal.ico');
+    if (menu == null || image == null) {
+      icon.dispose();
+      menu?.dispose();
+      image?.dispose();
+      return;
+    }
+    _trayMenu = menu;
+    _trayImage = image;
+    void add(String label, VoidCallback action, {bool stop = false}) {
+      final item = tray.MenuItem.createWithLabelAndType(
+        label,
+        tray.MenuItemType.normal,
+      );
+      if (item == null) return;
+      item.addListener((event) {
+        if (event is tray.MenuItemClickedEvent && mounted) action();
+      });
+      menu.addItem(item);
+      if (stop) _stopItem = item;
+    }
+
+    add('Show DERMINAL', _show);
+    add('Quit interface (keep host running)', _quit);
+    menu.addSeparator();
+    add('Stop host and sessions…', () {
+      _show();
+      unawaited(_stop());
+    }, stop: true);
+    icon.icon = image;
+    icon.setTooltip('DERMINAL — closing the window keeps the host running');
+    icon.setContextMenu(menu);
+    icon.setContextMenuTrigger(tray.ContextMenuTrigger.rightClicked);
+    icon.addListener((event) {
+      if (event is tray.TrayIconClickedEvent ||
+          event is tray.TrayIconDoubleClickedEvent) {
+        _show();
+      }
+    });
+    icon.setVisible(true);
+    _trayIcon = icon;
+  }
+
+  void _show() {
+    final window = _window;
+    if (window == null) return;
+    if (window.isMinimized) window.restore();
+    window.show();
+    window.focus();
+  }
+
+  void _quit() {
+    _quitting = true;
+    _window?.close();
+  }
+
+  Future<void> _stop() async {
+    if (_confirmingStop || !app.online || app.stopping || !mounted) return;
+    _confirmingStop = true;
+    try {
+      if (await confirmAction(
+        context,
+        'Stop DERMINAL Host?',
+        'This ends the host’s live terminals and disconnects all devices. To leave sessions running, quit only the interface.',
+        'Stop host',
+      )) {
+        app.stopHost();
+      }
+    } finally {
+      _confirmingStop = false;
+    }
+  }
+
+  void _maximize() {
+    final window = _window;
+    if (window == null) return;
+    if (window.isMaximized) {
+      window.unmaximize();
+    } else {
+      window.maximize();
+    }
+  }
+
+  void _fullscreen() {
+    final window = _window;
+    final value = !_full;
+    if (window != null) window.isFullScreen = value;
+    setState(() => _full = value);
+  }
+
+  void _hideOrClose() {
+    if (_trayIcon == null) {
+      _quit();
+    } else {
+      _window?.hide();
+    }
+  }
+
+  void _search() {
+    if (app.selected != null) {
+      setState(
+        () => _searchSid = _searchSid == app.selected ? null : app.selected,
+      );
+    }
+  }
+
+  void _cycle(bool previous) {
+    if (app.tabs.length <= 1) return;
+    final index = app.tabs.indexOf(app.selected ?? '');
+    app.select(app.tabs[(index + (previous ? -1 : 1)) % app.tabs.length]);
+  }
+
+  void _closeCurrent() {
+    if (app.current case final Session session) {
+      unawaited(closeSession(context, app, session));
+    }
+  }
+
+  KeyEventResult _shortcuts(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final modifiers = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.f11 && (_full || app.current != null)) {
+      _fullscreen();
+      return KeyEventResult.handled;
+    }
+    if (!modifiers.isControlPressed || modifiers.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    if (key == LogicalKeyboardKey.keyF && modifiers.isShiftPressed) {
+      _search();
+    } else if (key == LogicalKeyboardKey.tab) {
+      _cycle(modifiers.isShiftPressed);
+    } else if (key == LogicalKeyboardKey.keyT) {
+      unawaited(newSession(context, app));
+    } else if (key == LogicalKeyboardKey.keyW) {
+      _closeCurrent();
+    } else if (key == LogicalKeyboardKey.keyK) {
+      unawaited(_palette());
+    } else if (key == LogicalKeyboardKey.equal ||
+        key == LogicalKeyboardKey.numpadAdd) {
+      app.setFont(app.fontSize + 1);
+    } else if (key == LogicalKeyboardKey.minus ||
+        key == LogicalKeyboardKey.numpadSubtract) {
+      app.setFont(app.fontSize - 1);
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _split(bool vertical) async {
+    if (app.current == null) return;
+    if (app.split != null) {
+      app.setSplit(app.split, vertical: vertical);
+      return;
+    }
+    final sid = await showDialog<String>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('Choose the second terminal'),
+        children: [
+          for (final session in app.sessions.values)
+            if (session.sid != app.selected)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(dialog, session.sid),
+                child: Text(
+                  session.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+        ],
+      ),
+    );
+    if (sid != null && mounted && app.sessions.containsKey(sid)) {
+      app.setSplit(sid, vertical: vertical);
+    }
+  }
+
+  Future<void> _palette() async {
+    final commands = <(String, String?, IconData, VoidCallback)>[
+      if (app.canWrite)
+        (
+          'New session',
+          'Ctrl+T',
+          Icons.add,
+          () => unawaited(newSession(context, app)),
+        ),
+      if (app.current != null) ...[
+        ('Find in terminal', 'Ctrl+Shift+F', Icons.search, _search),
+        if (app.canWrite)
+          ('Close session', 'Ctrl+W', Icons.close, _closeCurrent),
+      ],
+      if (app.sessions.length > 1 && app.current != null) ...[
+        (
+          'Split side by side',
+          null,
+          Icons.vertical_split,
+          () => unawaited(_split(true)),
+        ),
+        (
+          'Split above and below',
+          null,
+          Icons.horizontal_split,
+          () => unawaited(_split(false)),
+        ),
+      ],
+      (
+        'Increase terminal font',
+        'Ctrl+=',
+        Icons.text_increase,
+        () => app.setFont(app.fontSize + 1),
+      ),
+      (
+        'Decrease terminal font',
+        'Ctrl+-',
+        Icons.text_decrease,
+        () => app.setFont(app.fontSize - 1),
+      ),
+      if (_full || app.current != null)
+        (
+          _full ? 'Exit full screen' : 'Full-screen terminal',
+          'F11',
+          Icons.fullscreen,
+          _fullscreen,
+        ),
+      (
+        'Discovered sessions',
+        null,
+        Icons.manage_search,
+        () => unawaited(showDiscovery(context, app)),
+      ),
+      (
+        'Pair a phone',
+        null,
+        Icons.qr_code,
+        () => unawaited(showPairing(context, app)),
+      ),
+      (
+        'Settings',
+        null,
+        Icons.settings_outlined,
+        () => unawaited(showSettings(context, app)),
+      ),
+    ];
+    final action = await showDialog<VoidCallback>(
+      context: context,
+      builder: (_) => _CommandPalette(commands: commands),
+    );
+    if (mounted) action?.call();
+  }
+
+  Widget _titleBar(BuildContext context) {
+    final c = DerminalColors.of(context);
+    final window = _window;
+    return Material(
+      color: c.deck,
+      child: SizedBox(
+        height: 39,
+        child: Row(
+          children: [
+            const SizedBox(width: 8),
+            ToolButton(
+              _sidebar ? 'Hide sessions sidebar' : 'Show sessions sidebar',
+              Icons.view_sidebar_outlined,
+              () => setState(() => _sidebar = !_sidebar),
+              selected: _sidebar,
+              dense: true,
+            ),
+            Expanded(
+              child: wm.DragToMoveArea(
+                window: window,
+                child: GestureDetector(
+                  onDoubleTap: window == null ? null : _maximize,
+                  behavior: HitTestBehavior.opaque,
+                  child: const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: EdgeInsets.only(left: 5),
+                      child: Wordmark(compact: true),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (app.pendingPairs.isNotEmpty)
+              TextButton.icon(
+                onPressed: () => showPairing(context, app),
+                icon: Icon(Icons.phone_android, size: 15, color: c.signal),
+                label: Text('Pair request (${app.pendingPairs.length})'),
+              )
+            else
+              ToolButton(
+                'Pair a phone',
+                Icons.qr_code,
+                () => showPairing(context, app),
+                dense: true,
+              ),
+            ToolButton(
+              'Command palette (Ctrl+K)',
+              Icons.keyboard_command_key,
+              _palette,
+              dense: true,
+            ),
+            ToolButton(
+              'Settings',
+              Icons.settings_outlined,
+              () => showSettings(context, app),
+              dense: true,
+            ),
+            if (window != null) ...[
+              const VerticalDivider(indent: 7, endIndent: 7),
+              ToolButton(
+                'Minimize window',
+                Icons.remove,
+                window.minimize,
+                dense: true,
+              ),
+              ToolButton(
+                _maximized ? 'Restore window' : 'Maximize window',
+                _maximized ? Icons.filter_none : Icons.crop_square,
+                _maximize,
+                dense: true,
+              ),
+              ToolButton(
+                _trayIcon != null
+                    ? 'Hide window to tray (keeps sessions running)'
+                    : 'Quit interface (keeps host running)',
+                Icons.close,
+                _hideOrClose,
+                dense: true,
+              ),
+            ],
+            const SizedBox(width: 4),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _sidebarPanel(BuildContext context) => ColoredBox(
+    color: DerminalColors.of(context).deck,
+    child: SizedBox(
+      width: 225,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 3, 3),
+            child: Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Sessions',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                ToolButton(
+                  'Discovered sessions',
+                  Icons.manage_search,
+                  () => showDiscovery(context, app),
+                  dense: true,
+                ),
+                ToolButton(
+                  'New session (Ctrl+T)',
+                  Icons.add,
+                  app.canWrite ? () => newSession(context, app) : null,
+                  dense: true,
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+            child: TextField(
+              controller: _filter,
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                hintText: 'Filter sessions',
+                prefixIcon: Icon(Icons.search, size: 16),
+              ),
+            ),
+          ),
+          Expanded(
+            child: SessionList(app: app, filter: _filter.text, dense: true),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _tabs(BuildContext context) {
+    final c = DerminalColors.of(context);
+    return Material(
+      color: c.deck,
+      child: SizedBox(
+        height: 41,
+        child: Row(
+          children: [
+            Expanded(
+              child: ReorderableListView.builder(
+                scrollDirection: Axis.horizontal,
+                buildDefaultDragHandles: false,
+                itemCount: app.tabs.length,
+                onReorderItem: app.reorder,
+                itemBuilder: (context, index) {
+                  final sid = app.tabs[index];
+                  final session = app.sessions[sid];
+                  if (session == null) {
+                    return SizedBox.shrink(key: ValueKey(sid));
+                  }
+                  final active = app.selected == sid;
+                  return Material(
+                    key: ValueKey(sid),
+                    color: active ? c.ink : c.deck,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          right: BorderSide(color: c.rule),
+                          bottom: BorderSide(color: active ? c.signal : c.rule),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ReorderableDragStartListener(
+                            index: index,
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.grab,
+                              child: Padding(
+                                padding: const EdgeInsets.all(6),
+                                child: Icon(
+                                  Icons.drag_indicator,
+                                  size: 14,
+                                  color: c.muted,
+                                ),
+                              ),
+                            ),
+                          ),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 135),
+                            child: InkWell(
+                              onTap: () => app.select(sid),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10,
+                                  horizontal: 2,
+                                ),
+                                child: Text(
+                                  session.title,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: active
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          ToolButton(
+                            'Close ${session.title}',
+                            Icons.close,
+                            app.canWrite
+                                ? () => closeSession(context, app, session)
+                                : null,
+                            dense: true,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            if (app.current case final Session session) ...[
+              ToolButton(
+                'Find in terminal (Ctrl+Shift+F)',
+                Icons.search,
+                _search,
+                selected: _searchSid == session.sid,
+                dense: true,
+              ),
+              ToolButton(
+                'Split side by side',
+                Icons.vertical_split,
+                app.sessions.length > 1 ? () => _split(true) : null,
+                dense: true,
+              ),
+              ToolButton(
+                'Split above and below',
+                Icons.horizontal_split,
+                app.sessions.length > 1 ? () => _split(false) : null,
+                dense: true,
+              ),
+              ToolButton(
+                'Session details',
+                Icons.info_outline,
+                () {
+                  if (MediaQuery.sizeOf(context).width < 1040) {
+                    unawaited(showDetails(context, app, session));
+                  } else {
+                    setState(() => _details = !_details);
+                  }
+                },
+                selected: _details,
+                dense: true,
+              ),
+              ToolButton(
+                'Full screen (F11)',
+                Icons.fullscreen,
+                _fullscreen,
+                dense: true,
+              ),
+            ],
+            ToolButton(
+              'New session',
+              Icons.add,
+              app.canWrite ? () => newSession(context, app) : null,
+              dense: true,
+            ),
+            const SizedBox(width: 4),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pane(Session session, {bool secondary = false}) {
+    final handle = app.terminalFor(session.sid);
+    if (handle == null) return const SizedBox.shrink();
+    return TerminalPane(
+      key: ValueKey(session.sid),
+      app: app,
+      session: session,
+      handle: handle,
+      search: _searchSid == session.sid,
+      closeSearch: () => setState(() => _searchSid = null),
+      onKeyEvent: _shortcuts,
+      actions: [
+        if (!_full)
+          PopupMenuButton<_SessionAction>(
+            tooltip: 'Session actions',
+            enabled: app.canWrite,
+            icon: const Icon(Icons.more_horiz, size: 18),
+            padding: EdgeInsets.zero,
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: _SessionAction.rename,
+                child: Text('Rename'),
+              ),
+              const PopupMenuItem(
+                value: _SessionAction.group,
+                child: Text('Change project group'),
+              ),
+              PopupMenuItem(
+                value: _SessionAction.pin,
+                child: Text(session.pinned ? 'Unpin' : 'Pin'),
+              ),
+              if (!session.status.isLive &&
+                  canResume(app, session.claudeSessionId, session.cwd))
+                const PopupMenuItem(
+                  value: _SessionAction.resume,
+                  child: Text('Resume conversation'),
+                ),
+              const PopupMenuItem(
+                value: _SessionAction.close,
+                child: Text('Close session'),
+              ),
+            ],
+            onSelected: (action) {
+              switch (action) {
+                case _SessionAction.rename:
+                  unawaited(editSession(context, app, session, group: false));
+                case _SessionAction.group:
+                  unawaited(editSession(context, app, session, group: true));
+                case _SessionAction.pin:
+                  app.request('pin', {
+                    'sid': session.sid,
+                    'value': !session.pinned,
+                  });
+                case _SessionAction.resume:
+                  resumeSession(app, session.claudeSessionId, session.cwd);
+                case _SessionAction.close:
+                  unawaited(closeSession(context, app, session));
+              }
+            },
+          ),
+        if (_full)
+          ToolButton(
+            'Exit full screen (F11)',
+            Icons.fullscreen_exit,
+            _fullscreen,
+            dense: true,
+          ),
+        if (secondary)
+          ToolButton(
+            'Remove split pane',
+            Icons.close_fullscreen,
+            () => app.setSplit(null, vertical: app.splitVertical),
+            dense: true,
+          ),
+      ],
+    );
+  }
+
+  Widget _stage(BuildContext context) {
+    final primary = app.current;
+    if (primary == null) {
+      return EmptyWorkspace(
+        title: app.online
+            ? 'No terminal open'
+            : app.status == LinkStatus.stopped
+            ? 'Host stopped'
+            : 'Connecting to DERMINAL Host',
+        message: app.online
+            ? 'Start a session or open an existing terminal from the sidebar.'
+            : app.statusDetail ?? 'The Windows host owns your sessions.',
+        action: app.online
+            ? FilledButton.icon(
+                onPressed: () => newSession(context, app),
+                icon: const Icon(Icons.add),
+                label: const Text('New session'),
+              )
+            : app.status == LinkStatus.retrying ||
+                  app.status == LinkStatus.stopped ||
+                  app.status == LinkStatus.blocked
+            ? OutlinedButton(
+                onPressed: app.retryNow,
+                child: Text(
+                  app.status == LinkStatus.stopped
+                      ? 'Start host'
+                      : 'Reconnect now',
+                ),
+              )
+            : null,
+      );
+    }
+    final second = _full ? null : app.sessions[app.split];
+    if (second == null) return _pane(primary);
+    final vertical = app.splitVertical;
+    final c = DerminalColors.of(context);
+    return LayoutBuilder(
+      builder: (_, limits) {
+        final extent = (vertical ? limits.maxWidth : limits.maxHeight) - 6;
+        final grip = Semantics(
+          label: 'Resize terminal split',
+          onIncrease: () =>
+              setState(() => _fraction = (_fraction + .05).clamp(.22, .78)),
+          onDecrease: () =>
+              setState(() => _fraction = (_fraction - .05).clamp(.22, .78)),
+          child: MouseRegion(
+            cursor: vertical
+                ? SystemMouseCursors.resizeLeftRight
+                : SystemMouseCursors.resizeUpDown,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onDoubleTap: () => setState(() => _fraction = .5),
+              onPanUpdate: (event) => setState(
+                () => _fraction =
+                    (_fraction +
+                            (vertical ? event.delta.dx : event.delta.dy) /
+                                extent)
+                        .clamp(.22, .78),
+              ),
+              child: ColoredBox(
+                color: c.deck,
+                child: Center(
+                  child: ColoredBox(
+                    color: c.rule,
+                    child: SizedBox(
+                      width: vertical ? 1 : 21,
+                      height: vertical ? 21 : 1,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        if (vertical) {
+          return Row(
+            children: [
+              SizedBox(width: extent * _fraction, child: _pane(primary)),
+              SizedBox(width: 6, height: double.infinity, child: grip),
+              Expanded(child: _pane(second, secondary: true)),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            SizedBox(height: extent * _fraction, child: _pane(primary)),
+            SizedBox(height: 6, width: double.infinity, child: grip),
+            Expanded(child: _pane(second, secondary: true)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _status(BuildContext context) {
+    final c = DerminalColors.of(context);
+    final remote = switch (app.remoteListening) {
+      true =>
+        app.remoteAddress == null
+            ? 'Tailscale listening'
+            : 'Tailscale ${app.remoteAddress}',
+      false => 'Tailscale not listening',
+      null => 'Tailscale status unavailable',
+    };
+    return Material(
+      color: c.deck,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: SizedBox(
+          height: 31,
+          child: Row(
+            children: [
+              LinkReadout(app),
+              const SizedBox(width: 11),
+              if (!app.online && app.statusDetail != null)
+                Expanded(
+                  child: Text(
+                    app.statusDetail!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: c.muted),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Text(
+                    remote,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.muted, fontSize: 12),
+                  ),
+                ),
+              if (app.status == LinkStatus.retrying ||
+                  app.status == LinkStatus.stopped ||
+                  app.status == LinkStatus.blocked)
+                TextButton(
+                  onPressed: app.retryNow,
+                  child: Text(
+                    app.status == LinkStatus.stopped
+                        ? 'Start host'
+                        : 'Reconnect now',
+                  ),
+                )
+              else
+                Text(
+                  'Window close keeps sessions running',
+                  style: TextStyle(color: c.muted, fontSize: 11),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_stopItem case final tray.MenuItem stop) {
+      stop.isEnabled = app.online && !app.stopping;
+    }
+    final pane = _stage(context);
+    final details = _details && MediaQuery.sizeOf(context).width >= 1040
+        ? app.current
+        : null;
+    return Scaffold(
+      body: Focus(
+        autofocus: true,
+        onKeyEvent: _shortcuts,
+        child: _full
+            ? pane
+            : Column(
+                children: [
+                  _titleBar(context),
+                  const Divider(),
+                  Expanded(
+                    child: Row(
+                      children: [
+                        if (_sidebar) ...[
+                          _sidebarPanel(context),
+                          const VerticalDivider(),
+                        ],
+                        Expanded(
+                          child: Column(
+                            children: [
+                              _tabs(context),
+                              const Divider(),
+                              Expanded(child: pane),
+                            ],
+                          ),
+                        ),
+                        if (details != null) ...[
+                          const VerticalDivider(),
+                          SizedBox(
+                            width: 250,
+                            child: Column(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    12,
+                                    3,
+                                    3,
+                                    3,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Expanded(
+                                        child: Text(
+                                          'Session details',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      ToolButton(
+                                        'Hide session details',
+                                        Icons.close,
+                                        () => setState(() => _details = false),
+                                        dense: true,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const Divider(),
+                                Expanded(
+                                  child: SessionDetails(
+                                    app: app,
+                                    session: details,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Divider(),
+                  _status(context),
+                ],
+              ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    if (_listener case final wm.ListenerId id) _window?.removeListener(id);
+    _trayIcon?.dispose();
+    _trayMenu?.dispose();
+    _trayImage?.dispose();
+    _filter.dispose();
+    super.dispose();
+  }
+}
+
+class _CommandPalette extends StatefulWidget {
+  const _CommandPalette({required this.commands});
+  final List<(String, String?, IconData, VoidCallback)> commands;
+  @override
+  State<_CommandPalette> createState() => _CommandPaletteState();
+}
+
+class _CommandPaletteState extends State<_CommandPalette> {
+  String query = '';
+  @override
+  Widget build(BuildContext context) {
+    final commands = widget.commands
+        .where(
+          (command) =>
+              command.$1.toLowerCase().contains(query.trim().toLowerCase()),
+        )
+        .toList();
+    return Dialog(
+      alignment: const Alignment(0, -.66),
+      child: SizedBox(
+        width: 510,
+        height: 390,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: TextField(
+                autofocus: true,
+                onChanged: (value) => setState(() => query = value),
+                onSubmitted: (_) {
+                  if (commands.isNotEmpty) {
+                    Navigator.pop(context, commands.first.$4);
+                  }
+                },
+                decoration: const InputDecoration(
+                  hintText: 'Type a command',
+                  prefixIcon: Icon(Icons.search),
+                ),
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: commands.isEmpty
+                  ? const Center(child: Text('No matching commands'))
+                  : ListView.builder(
+                      itemCount: commands.length,
+                      itemBuilder: (_, index) {
+                        final (label, shortcut, icon, action) = commands[index];
+                        return ListTile(
+                          dense: true,
+                          leading: Icon(icon, size: 17),
+                          title: Text(label),
+                          trailing: shortcut == null ? null : Text(shortcut),
+                          onTap: () => Navigator.pop(context, action),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
