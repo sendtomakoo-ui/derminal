@@ -214,6 +214,7 @@ enum SessionStatus {
     _ => false,
   };
 
+  bool get hasExitResult => this == completed || this == error;
   bool get needsCloseConfirmation => this == working || this == approval;
   String get label => name[0].toUpperCase() + name.substring(1);
 
@@ -248,6 +249,7 @@ class Session {
       cols = number(data['cols']),
       rows = number(data['rows']),
       exitCode = data['exitCode'] is int ? data['exitCode'] as int : null,
+      reason = text(data['reason']),
       offset = number(data['offset']);
 
   final String sid;
@@ -265,6 +267,7 @@ class Session {
   final int? cols;
   final int? rows;
   final int? exitCode;
+  final String? reason;
   final int? offset;
 }
 

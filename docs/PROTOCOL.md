@@ -41,7 +41,7 @@ The host also has a local POST route for hooks at `/hook/<sid>`. It uses a disti
 | `discover` | — | The host replies with `discovered`. |
 | `subscribe` | `sid: uuid`, `from: u64` | Set `from` to the next byte the client needs. Use 0 for replay. The host sends terminal output in binary frames, with `reset` first if needed. |
 | `unsubscribe` | `sid: uuid` | The host stops replay and streaming without a reply. |
-| `input` | `sid: uuid`, `id: uuid`, `data: string` | Only the controller can send input. The limit is 65,536 UTF-8 bytes. The host replies with `ack` or `nack`. If it already accepted the ID, it acknowledges it without writing the input again. Send Ctrl+C as `"\u0003"`. |
+| `input` | `sid: uuid`, `id: uuid`, `data: string` | Only the controller can send input. The limit is 65,536 UTF-8 bytes. The host replies with `ack` or `nack`. It remembers the most recent 4,096 successfully written input IDs per terminal and acknowledges a retained ID without writing the input again. Older IDs can be written again. Send Ctrl+C as `"\u0003"`. |
 | `resize` | `sid: uuid`, `cols: integer`, `rows: integer` | Only the controller can resize. Both dimensions must be in the range 1–4096. On success the host broadcasts `session_update`. |
 | `take_control` | `sid: uuid` | The client needs write access. On success the host broadcasts `session_update`. |
 | `create` | `id: string` (1–128 chars), `cwd: string`, `title?: string` (≤256 chars), `group?: string` (≤128 chars) | The client needs write access. A remote `cwd` must be on the approved list. The host replies with `created` or a correlated `error`. |
@@ -70,7 +70,7 @@ If a request changes state and lists no success reply, its broadcast or error ca
 | `t` | Fields | Meaning |
 |---|---|---|
 | `hello` | `nonce: string`, `hostName: string`, `version: string` | Only remote clients receive this message. The host encodes 32 random bytes as 64 hex characters. Use that nonce string verbatim. |
-| `auth_ok` | `deviceId: string`, `readOnly: boolean`, `approvedDirs?: string[]` | `deviceId` is `local` or the paired device UUID. Only remote authentication includes `approvedDirs`, which can be empty. An `auth_ok` after login updates the device's permission. |
+| `auth_ok` | `deviceId: string`, `connectionId: uuid`, `readOnly: boolean`, `approvedDirs?: string[]` | `deviceId` is `local` or the paired device UUID. `connectionId` is unique to the WebSocket and changes on reconnect. Only remote authentication includes `approvedDirs`, which can be empty. An `auth_ok` after login updates the device's permission and keeps the same `connectionId`. |
 | `auth_fail` | — | Authentication failed. The socket closes. |
 | `sessions` | `items: SessionItem[]` | The host sends this in reply to `list`. |
 | `session_update` | `item: SessionItem` | Add or replace the full session item, including control or status changes. The update can arrive before the corresponding `created`. |
@@ -93,11 +93,13 @@ If a request changes state and lists no success reply, its broadcast or error ca
 
 ### Item shapes
 
-- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Only one socket holds control. Other sockets with that ID do not share it. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
+- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `reason?: string`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `controllerConnectionId?: uuid`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Compare `controllerConnectionId` with your `auth_ok.connectionId` to tell which socket holds control. Both controller fields are omitted when unowned. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
 - **LiveSession:** `pid: integer`, `sessionId: uuid`, `cwd: string`, `name?: string`, `status?: string`, `updatedAt?: timestamp`, `kind?: string`. Claude's process registry supplies `status` and `kind`. Neither field uses a DERMINAL enum. Clients cannot attach to these sessions.
 - **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string`, `mtime: timestamp`. The prompt previews the first user prompt in up to 512 characters.
 - **DeviceItem:** `deviceId: uuid`, `deviceName: string`, `platform: string`, `readOnly: boolean`, `createdAt: timestamp`, `lastSeenAt?: timestamp`. The host never sends the device secret.
 - **AuditItem:** `id: i64`, `at: timestamp`, `event: string`, `deviceId?: string`, `sid?: uuid`, `ip?: string`. The event values are: `pair_offer`, `pair_approved`, `pair_denied`, `auth_failure`, `connect`, `disconnect`, `revoked`, `read_only_changed`, `control_taken`, `control_released`.
+
+In `sessions.items[]` and `session_update.item`, `reason` is optional host-generated display text when the Claude process fails. It is not a protocol error code or part of the terminal stream. `exitCode` contains the process exit code when known. The host drains the PTY before reporting its final offset, but binary frames can arrive after the status update. The terminal output remains available for replay until the session is removed or the host restarts.
 
 ### Reasons
 

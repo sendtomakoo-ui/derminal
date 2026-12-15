@@ -62,16 +62,26 @@ internal readonly record struct RingRead(bool Reset, ulong From, ulong End, byte
 
 internal sealed class InputDedupe
 {
-    // Only the session's input writer uses this set. Keep each ID until the PTY closes to prevent duplicate writes.
+    // Only the session's input writer uses these collections.
+    private const int Capacity = 4096;
     private readonly HashSet<Guid> _applied = [];
+    private readonly Queue<Guid> _order = new();
 
     public void Apply(Guid id, Action write)
     {
-        if (!_applied.Contains(id))
+        if (_applied.Contains(id))
         {
-            write();
-            _applied.Add(id);
+            return;
         }
+
+        write();
+        if (_order.Count == Capacity)
+        {
+            _applied.Remove(_order.Dequeue());
+        }
+
+        _applied.Add(id);
+        _order.Enqueue(id);
     }
 }
 

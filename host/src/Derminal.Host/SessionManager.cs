@@ -49,7 +49,7 @@ internal sealed class SessionManager
     {
         lock (_gate)
         {
-            return _items.Values.Select(WithOffset).OrderByDescending(static item => item.Pinned)
+            return _items.Values.Select(WithTerminalState).OrderByDescending(static item => item.Pinned)
                 .ThenByDescending(static item => item.LastActivityAt).ToArray();
         }
     }
@@ -170,7 +170,7 @@ internal sealed class SessionManager
             _items.Add(sid, item);
             _terminals.Add(sid, terminal);
             _store.Audit("control_taken", client.DeviceId, sid, client.Ip);
-            Changed?.Invoke(WithOffset(item));
+            Changed?.Invoke(WithTerminalState(item));
             if (previous?.Status == "disconnected")
             {
                 Remove(previous.Sid);
@@ -227,7 +227,8 @@ internal sealed class SessionManager
         Task<string?> pending;
         lock (_gate)
         {
-            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || !HookStatus.IsLive(_items[sid].Status))
+            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
+                !HookStatus.IsLive(_items[sid].Status))
             {
                 return "not_running";
             }
@@ -243,7 +244,8 @@ internal sealed class SessionManager
             {
                 lock (_gate)
                 {
-                    return !_stopping && !terminal.Closing && client.Active && terminal.Control.Allows(client.ConnectionId, client.ReadOnly);
+                    return !_stopping && !terminal.Closing && !terminal.Pty.Exited.IsCompleted &&
+                        client.Active && terminal.Control.Allows(client.ConnectionId, client.ReadOnly);
                 }
             }
         }
@@ -255,7 +257,8 @@ internal sealed class SessionManager
     {
         lock (_gate)
         {
-            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || !HookStatus.IsLive(_items[sid].Status))
+            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
+                !HookStatus.IsLive(_items[sid].Status))
             {
                 return "not_running";
             }
@@ -279,7 +282,8 @@ internal sealed class SessionManager
     {
         lock (_gate)
         {
-            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || !HookStatus.IsLive(_items[sid].Status))
+            if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
+                !HookStatus.IsLive(_items[sid].Status))
             {
                 return "not_running";
             }
@@ -422,7 +426,7 @@ internal sealed class SessionManager
 
     private async Task ObserveExitAsync(Guid sid, Terminal terminal)
     {
-        int code;
+        int? code = null;
         try
         {
             code = await terminal.Pty.Exited.ConfigureAwait(false);
@@ -430,9 +434,11 @@ internal sealed class SessionManager
         catch (Win32Exception ex)
         {
             _log.Write("process_wait_failed", ex);
-            code = -1;
         }
 
+        var endedAt = DateTimeOffset.UtcNow;
+        // The pseudoconsole can emit more bytes after the process exits. Drain it before reporting the final offset.
+        await DisposeAsync(terminal.Pty).ConfigureAwait(false);
         lock (_gate)
         {
             if (_items.TryGetValue(sid, out var item) && !_stopping)
@@ -443,17 +449,22 @@ internal sealed class SessionManager
                     _store.Audit("control_released", item.Controller, sid, null);
                 }
 
+                string status = HookStatus.Exit(code ?? -1, terminal.Closing);
+                string? reason = status != "error" ? null
+                    : code is null ? "The host could not read the Claude Code exit status."
+                    : terminal.Output.Range.End == 0 ? "Claude Code exited without writing terminal output."
+                    : "Claude Code exited unexpectedly. Check the terminal output for details.";
                 Save(item with
                 {
-                    Status = HookStatus.Exit(code, terminal.Closing),
+                    Status = status,
                     Controller = null,
                     ExitCode = code,
-                    LastActivityAt = DateTimeOffset.UtcNow
+                    Reason = reason,
+                    LastActivityAt = endedAt
                 });
             }
         }
 
-        await DisposeAsync(terminal.Pty).ConfigureAwait(false);
         if (terminal.Transcript is { } transcript)
         {
             Refresh(sid, transcript);
@@ -488,14 +499,15 @@ internal sealed class SessionManager
         }
     }
 
-    private SessionItem WithOffset(SessionItem item) => _terminals.TryGetValue(item.Sid, out var terminal)
-        ? item with { Offset = terminal.Output.Range.End } : item;
+    private SessionItem WithTerminalState(SessionItem item) => _terminals.TryGetValue(item.Sid, out var terminal)
+        ? item with { Offset = terminal.Output.Range.End, ControllerConnectionId = item.Controller is null ? null : terminal.Control.Owner }
+        : item;
 
     private void Save(SessionItem item)
     {
         _store.Save(item);
         _items[item.Sid] = item;
-        Changed?.Invoke(WithOffset(item));
+        Changed?.Invoke(WithTerminalState(item));
     }
 
     private void Remove(Guid sid)

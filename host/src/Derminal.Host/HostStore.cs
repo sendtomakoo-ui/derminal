@@ -61,7 +61,7 @@ internal sealed class HostStore : IDisposable
         INSERT INTO sessions(sid, claude_session_id, metadata) VALUES($sid, $claude, $metadata)
         ON CONFLICT(sid) DO UPDATE SET claude_session_id=excluded.claude_session_id, metadata=excluded.metadata
         """, ("$sid", item.Sid), ("$claude", item.ClaudeSessionId),
-        ("$metadata", JsonSerializer.Serialize(item with { Controller = null, Offset = 0 }, WireJson.Options)));
+        ("$metadata", JsonSerializer.Serialize(item with { Controller = null, ControllerConnectionId = null, Offset = 0 }, WireJson.Options)));
 
     public void Remove(Guid sid) => Execute("DELETE FROM sessions WHERE sid=$sid", ("$sid", sid));
 
@@ -183,4 +183,5 @@ internal sealed record DeviceItem(Guid DeviceId, string DeviceName, string Platf
 internal sealed record AuditItem(long Id, DateTimeOffset At, string Event, string? DeviceId, Guid? Sid, string? Ip);
 internal sealed record SessionItem(Guid Sid, Guid ClaudeSessionId, string Title, string Cwd, string Group, bool Pinned,
     string Kind, string Status, DateTimeOffset StartedAt, DateTimeOffset LastActivityAt, int? ExitCode,
-    string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset);
+    string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset, string? Reason = null,
+    Guid? ControllerConnectionId = null);

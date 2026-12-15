@@ -7,6 +7,7 @@ import 'package:xterm/xterm.dart';
 
 import 'app_state.dart';
 import 'protocol.dart';
+import 'session_tools.dart';
 import 'theme.dart';
 
 class TerminalPane extends StatefulWidget {
@@ -85,10 +86,25 @@ class _TerminalPaneState extends State<TerminalPane> {
       _focus.requestFocus();
     }
     if (_editable) {
-      // Taking control or reconnecting can leave the view size unchanged.
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _editable) {
-          app.resize(session.sid, _bound.viewWidth, _bound.viewHeight);
+        if (!mounted || !_editable) return;
+        final view = _view.currentState;
+        if (view == null) return;
+        final render = view.renderTerminal;
+        if (!render.hasSize) return;
+        final cell = render.cellSize;
+        final cols = render.size.width ~/ cell.width;
+        final rows =
+            (render.size.height -
+                MediaQuery.paddingOf(view.context).vertical) ~/
+            cell.height;
+        if (cols < 2 || rows < 2) return;
+        // xterm caches the viewport even while auto-resize is disabled.
+        if (_bound.viewWidth != cols || _bound.viewHeight != rows) {
+          _bound.resize(cols, rows);
+          render.markNeedsLayout();
+        } else {
+          app.resize(session.sid, cols, rows);
         }
       });
     }
@@ -475,6 +491,55 @@ class _TerminalPaneState extends State<TerminalPane> {
     ),
   );
 
+  Widget _exitSummary(BuildContext context, DerminalColors c) {
+    final reason = session.reason?.trim();
+    final exitCode = session.exitCode;
+    final resume = canResume(app, session.claudeSessionId, session.cwd);
+    return Material(
+      color: c.deck,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(9, 5, 9, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 72),
+              child: SingleChildScrollView(
+                primary: false,
+                child: Text(
+                  [
+                    if (reason != null && reason.isNotEmpty)
+                      reason
+                    else if (exitCode == null)
+                      session.status == SessionStatus.error
+                          ? 'The session ended with an error.'
+                          : 'The session has completed.',
+                    if (exitCode != null) 'Exit code: $exitCode.',
+                    if (session.offset == 0) 'No terminal output was recorded.',
+                  ].join('\n'),
+                ),
+              ),
+            ),
+            if (app.canWrite)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: resume
+                      ? () => resumeSession(
+                          app,
+                          session.claudeSessionId,
+                          session.cwd,
+                        )
+                      : () => closeSession(context, app, session),
+                  child: Text(resume ? 'Resume conversation' : 'Close session'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = DerminalColors.of(context);
@@ -630,6 +695,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             ),
           ),
         ),
+        if (session.status.hasExitResult) _exitSummary(context, c),
         if (widget.search) _searchBar(),
         if (rejected != null || unconfirmed > 0)
           Material(

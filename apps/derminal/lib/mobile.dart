@@ -141,8 +141,8 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                       ),
                     ),
                   ),
-                if (app.online &&
-                    !session.status.isLive &&
+                if (!session.status.isLive &&
+                    !session.status.hasExitResult &&
                     canResume(app, session.claudeSessionId, session.cwd) &&
                     !editingLandscape)
                   Align(

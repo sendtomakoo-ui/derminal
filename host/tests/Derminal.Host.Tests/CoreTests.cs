@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 
 namespace Derminal.Host.Tests;
@@ -57,6 +59,33 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void InputEvictsOnlyTheOldestSuccessfulIdAtCapacity()
+    {
+        const int capacity = 4096;
+        var dedupe = new InputDedupe();
+        int writes = 0;
+        var nextOldest = Guid.NewGuid();
+        dedupe.Apply(SessionId, () => writes++);
+        dedupe.Apply(nextOldest, () => writes++);
+        for (int i = 2; i < capacity; i++)
+        {
+            dedupe.Apply(Guid.NewGuid(), () => writes++);
+        }
+
+        Guid incoming = Guid.NewGuid();
+        Assert.Throws<IOException>((Action)(() => dedupe.Apply(incoming, () => throw new IOException())));
+        dedupe.Apply(SessionId, () => writes++);
+        Assert.Equal(capacity, writes);
+
+        dedupe.Apply(incoming, () => writes++);
+        dedupe.Apply(incoming, () => writes++);
+        dedupe.Apply(nextOldest, () => writes++);
+        Assert.Equal(capacity + 1, writes);
+        dedupe.Apply(SessionId, () => writes++);
+        Assert.Equal(capacity + 2, writes);
+    }
+
+    [Fact]
     public void DeviceAuthChecksHmacAndBindsNonceAndDevice()
     {
         byte[] key = Convert.FromHexString("000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F");
@@ -85,6 +114,40 @@ public sealed class CoreTests
         Assert.True(limiter.Blocked(ip, start.AddSeconds(303)));
         Assert.False(limiter.Blocked(IPAddress.Parse("100.64.1.33"), start.AddSeconds(303)));
         Assert.False(limiter.Blocked(ip, start.AddSeconds(304)));
+    }
+
+    [Fact]
+    public void AuthBlockCheckSweepsExpiredAttemptsForOtherIps()
+    {
+        var limiter = new AuthFailures();
+        var start = DateTimeOffset.UnixEpoch;
+        var later = start.AddMinutes(4);
+        var expiredBan = IPAddress.Parse("192.0.2.1");
+        var activeBan = IPAddress.Parse("192.0.2.2");
+        var expiredAttempt = IPAddress.Parse("192.0.2.3");
+        var recentAttempt = IPAddress.Parse("192.0.2.4");
+        for (int i = 0; i < 5; i++)
+        {
+            limiter.Fail(expiredBan, start);
+        }
+
+        for (int i = 0; i < 5; i++)
+        {
+            limiter.Fail(activeBan, later);
+        }
+
+        limiter.Fail(expiredAttempt, later);
+        limiter.Fail(recentAttempt, later.AddSeconds(30));
+        Assert.True(limiter.Blocked(activeBan, later.AddMinutes(1)));
+
+        // Inspect retention without adding a production API to expose rate-limit state.
+        var attempts = Assert.IsAssignableFrom<IDictionary>(typeof(AuthFailures)
+            .GetField("_attempts", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(limiter));
+        var addresses = attempts.Keys.Cast<IPAddress>();
+        Assert.DoesNotContain(expiredBan, addresses);
+        Assert.DoesNotContain(expiredAttempt, addresses);
+        Assert.Contains(activeBan, addresses);
+        Assert.Contains(recentAttempt, addresses);
     }
 
     [Fact]
@@ -238,5 +301,29 @@ public sealed class CoreTests
         using var prompt = JsonDocument.Parse("""{"type":"user","cwd":"C:/app","message":{"content":[{"type":"text","text":"first prompt"}]}}""");
         Assert.Null(ClaudeDiscovery.Prompt(tool.RootElement));
         Assert.Equal("first prompt", ClaudeDiscovery.Prompt(prompt.RootElement));
+    }
+
+    [Fact]
+    public void DiscoveryUsesTheFirstNonblankConversationDirectory()
+    {
+        var home = Directory.CreateTempSubdirectory("derminal-discovery-");
+        try
+        {
+            var project = home.CreateSubdirectory("projects/fixture");
+            File.WriteAllText(Path.Combine(project.FullName, $"{SessionId:D}.jsonl"), """
+                {"type":"system","cwd":""}
+                {"type":"system","cwd":"  "}
+                {"type":"user","cwd":"C:/fixture","message":{"content":"hello"}}
+                """ + "\n");
+
+            var discovery = new ClaudeDiscovery(home.FullName);
+            var item = Assert.Single(discovery.Resumable());
+            Assert.Equal("C:/fixture", item.Cwd);
+            Assert.Equal(item, discovery.Find(SessionId));
+        }
+        finally
+        {
+            home.Delete(recursive: true);
+        }
     }
 }

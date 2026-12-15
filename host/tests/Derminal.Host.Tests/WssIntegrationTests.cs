@@ -60,7 +60,7 @@ public sealed class WssIntegrationTests
     public async Task WssEnforcesControlAndDedupesRealPtyInputAcrossRingReplay()
     {
         const int scrollbackBytes = 32;
-        await using var host = await TestHost.StartAsync(withTerminal: true);
+        await using var host = await TestHost.StartAsync(CmdReader);
         using var desktop = await host.DesktopAsync();
         await desktop.SendAsync(new { t = "settings_set", approvedDirs = new[] { host.DirectoryPath }, scrollbackBytes });
         var settings = await desktop.ExpectAsync("settings", msg => msg.Field("scrollbackBytes").GetInt32() == scrollbackBytes);
@@ -145,6 +145,98 @@ public sealed class WssIntegrationTests
         await host.ShutdownRequested.WaitAsync(host.Cancellation);
     }
 
+    [Fact]
+    public async Task LocalClientsCanDistinguishTheirSocketControlLeases()
+    {
+        await using var host = await TestHost.StartAsync(CmdReader);
+        using var first = await host.DesktopAsync();
+        using var second = await host.DesktopAsync();
+        Assert.True(first.Auth.Uuid("connectionId", out Guid firstId));
+        Assert.True(second.Auth.Uuid("connectionId", out Guid secondId));
+        Assert.NotEqual(firstId, secondId);
+
+        await first.SendAsync(new { t = "create", id = "lease-fixture", cwd = host.DirectoryPath });
+        string sid = (await first.ExpectAsync("created")).Text("sid")!;
+        await second.SendAsync(new { t = "list" });
+        var sessions = await second.ExpectAsync("sessions");
+        var listed = Assert.Single(sessions.Field("items").EnumerateArray());
+        Assert.Equal(sid, listed.Text("sid"));
+        Assert.Equal("local", listed.Text("controller"));
+        Assert.Equal(firstId, listed.Field("controllerConnectionId").GetGuid());
+
+        await second.SendAsync(new { t = "take_control", sid });
+        var transferred = (await first.ExpectAsync("session_update")).Field("item");
+        Assert.Equal("local", transferred.Text("controller"));
+        Assert.Equal(secondId, transferred.Field("controllerConnectionId").GetGuid());
+
+        second.Dispose();
+        var released = (await first.ExpectAsync("session_update")).Field("item");
+        Assert.Equal(JsonValueKind.Undefined, released.Field("controller").ValueKind);
+        Assert.Equal(JsonValueKind.Undefined, released.Field("controllerConnectionId").ValueKind);
+    }
+
+    [Theory]
+    [InlineData(17, "error", "Claude Code exited unexpectedly. Check the terminal output for details.")]
+    [InlineData(0, "completed", null)]
+    public async Task TerminalExitPublishesFinalOffsetAndRetainsOutput(int code, string status, string? reason)
+    {
+        const string marker = "exit-fixture-output";
+        await using var host = await TestHost.StartAsync(_ =>
+        {
+            string executable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            return (executable, FormattableString.Invariant($"\"{executable}\" /D /Q /C \"echo {marker}& exit /B {code}\""));
+        });
+        using var desktop = await host.DesktopAsync();
+        string id = Guid.NewGuid().ToString("D");
+        await desktop.SendAsync(new { t = "create", id, cwd = host.DirectoryPath, title = id });
+        var update = await desktop.ExpectAsync("session_update", msg =>
+            msg.Field("item").Text("title") == id && !HookStatus.IsLive(msg.Field("item").Text("status")!));
+        var item = update.Field("item");
+        Assert.Equal(status, item.Text("status"));
+        Assert.Equal(code, item.Field("exitCode").GetInt32());
+        string sid = item.Text("sid")!;
+        ulong finalOffset = item.Field("offset").GetUInt64();
+
+        // A fresh subscription after the exit must still replay the real terminal bytes.
+        await desktop.SendAsync(new { t = "subscribe", sid, from = 0 });
+        using var output = new MemoryStream();
+        do
+        {
+            var frame = await desktop.ReceiveAsync();
+            Assert.NotEqual(WebSocketMessageType.Close, frame.Type);
+            if (frame.Type != WebSocketMessageType.Binary)
+            {
+                continue;
+            }
+
+            Assert.True(OutputFrame.TryDecode(frame.Bytes, out Guid frameSid, out ulong offset, out var bytes));
+            Assert.Equal(Guid.Parse(sid), frameSid);
+            Assert.Equal((ulong)output.Length, offset);
+            output.Write(bytes);
+        }
+        while ((ulong)output.Length < finalOffset ||
+            !Encoding.UTF8.GetString(output.GetBuffer(), 0, (int)output.Length).Contains(marker, StringComparison.Ordinal));
+
+        await desktop.SendAsync(new { t = "list" });
+        var sessions = await desktop.ExpectAsync("sessions");
+        var listed = Assert.Single(sessions.Field("items").EnumerateArray());
+        Assert.Equal(finalOffset, listed.Field("offset").GetUInt64());
+        Assert.Equal(finalOffset, (ulong)output.Length);
+        if (reason is null)
+        {
+            Assert.Equal(JsonValueKind.Undefined, item.Field("reason").ValueKind);
+            Assert.Equal(JsonValueKind.Undefined, listed.Field("reason").ValueKind);
+        }
+        else
+        {
+            Assert.Equal(reason, item.Text("reason"));
+            Assert.Equal(reason, listed.Text("reason"));
+        }
+
+        await desktop.SendAsync(new { t = "input", sid, id = Guid.NewGuid(), data = "x" });
+        Assert.Equal("not_running", (await desktop.ExpectAsync("nack")).Text("reason"));
+    }
+
     private static (string Executable, string CommandLine) CmdReader(string cwd)
     {
         string executable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
@@ -182,11 +274,11 @@ public sealed class WssIntegrationTests
         private readonly WebApplication _local;
         private Task _remote = Task.CompletedTask;
 
-        private TestHost(bool withTerminal)
+        private TestHost(Func<string, (string Executable, string CommandLine)>? terminalCommand)
         {
             _store = new(Path.Combine(DirectoryPath, "derminal.db"));
             var log = new HostLog(DirectoryPath);
-            _sessions = new(_store, log, withTerminal ? CmdReader(DirectoryPath) : null);
+            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath));
             string certPath = Path.Combine(DirectoryPath, "cert.pfx.dpapi");
             using var generated = HostFiles.LoadCertificate(certPath);
             _certificate = HostFiles.LoadCertificate(certPath);
@@ -202,9 +294,9 @@ public sealed class WssIntegrationTests
         public CancellationToken Cancellation => _lifetime.Token;
         public Task ShutdownRequested => _shutdown.Task;
 
-        public static async Task<TestHost> StartAsync(bool withTerminal = false)
+        public static async Task<TestHost> StartAsync(Func<string, (string Executable, string CommandLine)>? terminalCommand = null)
         {
-            var host = new TestHost(withTerminal);
+            var host = new TestHost(terminalCommand);
             try
             {
                 await host._local.StartAsync(host.Cancellation);
@@ -224,7 +316,8 @@ public sealed class WssIntegrationTests
             var localUri = new UriBuilder(_local.Urls.Single()) { Scheme = "ws", Path = "/v1" }.Uri;
             await desktop.ConnectAsync(localUri);
             await desktop.SendAsync(new { t = "local_auth", token = Encoding.ASCII.GetString(_token) });
-            Assert.Equal("local", (await desktop.ExpectAsync("auth_ok")).Text("deviceId"));
+            desktop.Auth = await desktop.ExpectAsync("auth_ok");
+            Assert.Equal("local", desktop.Auth.Text("deviceId"));
             await desktop.SendAsync(new { t = "settings_get" });
             await desktop.ExpectAsync("settings", msg => msg.Text("remoteAddress") is not null);
             return desktop;

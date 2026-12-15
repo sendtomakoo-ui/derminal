@@ -188,7 +188,14 @@ internal sealed class ConPty : IAsyncDisposable
             nint jobHandle = job.DangerousGetHandle();
             // PROC_THREAD_ATTRIBUTE_JOB_LIST puts the child in the job at creation. Windows stops the child if the host crashes.
             Native.Check(Native.UpdateProcThreadAttribute(attributes, 0, 0x0002000D, (nint)(&jobHandle), (nuint)IntPtr.Size, 0, 0));
-            var startup = new Native.StartupInfoEx { Size = (uint)sizeof(Native.StartupInfoEx), Attributes = attributes };
+            // With STARTF_USESTDHANDLES and null handles, the pseudoconsole supplies all three streams.
+            // Otherwise Windows can give the child the launcher's redirected handles instead.
+            var startup = new Native.StartupInfoEx
+            {
+                Size = (uint)sizeof(Native.StartupInfoEx),
+                Flags = 0x00000100, // STARTF_USESTDHANDLES
+                Attributes = attributes,
+            };
             var command = (commandLine + '\0').ToCharArray();
             fixed (char* mutableCommand = command)
             fixed (char* env = environment)

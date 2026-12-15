@@ -572,6 +572,7 @@ internal sealed class HostProtocol
     {
         t = "auth_ok",
         deviceId,
+        connectionId = client.Id,
         readOnly,
         approvedDirs = client.Local ? null : _store.Settings().ApprovedDirs,
     }, sensitive: true);

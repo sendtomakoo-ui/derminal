@@ -120,7 +120,11 @@ internal sealed class ClaudeDiscovery(string claudeHome)
                 {
                     using var doc = JsonDocument.Parse(line);
                     var row = doc.RootElement;
-                    cwd ??= Limit(row.Text("cwd"), 4096);
+                    if (cwd is null && row.Text("cwd") is { } candidate && !string.IsNullOrWhiteSpace(candidate))
+                    {
+                        cwd = Limit(candidate, 4096);
+                    }
+
                     prompt ??= Limit(Prompt(row), 512);
                 }
                 catch (JsonException)

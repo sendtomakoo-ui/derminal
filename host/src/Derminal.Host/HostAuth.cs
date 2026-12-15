@@ -48,6 +48,7 @@ internal sealed class AuthFailures
     {
         lock (_gate)
         {
+            SweepExpired(now);
             return _attempts.TryGetValue(ip, out var attempts) && attempts.BlockedUntil > now;
         }
     }
@@ -56,19 +57,7 @@ internal sealed class AuthFailures
     {
         lock (_gate)
         {
-            if (now - _cleanedAt >= Window)
-            {
-                foreach (var (address, attempts) in _attempts.ToArray())
-                {
-                    if (attempts.BlockedUntil <= now && !attempts.Recent.Any(t => now - t < Window))
-                    {
-                        _attempts.Remove(address);
-                    }
-                }
-
-                _cleanedAt = now;
-            }
-
+            SweepExpired(now);
             if (!_attempts.TryGetValue(ip, out var record))
             {
                 _attempts[ip] = record = new();
@@ -91,6 +80,24 @@ internal sealed class AuthFailures
                 record.BlockedUntil = now + Ban;
             }
         }
+    }
+
+    private void SweepExpired(DateTimeOffset now)
+    {
+        if (now - _cleanedAt < Window)
+        {
+            return;
+        }
+
+        foreach (var (address, attempts) in _attempts.ToArray())
+        {
+            if (attempts.BlockedUntil <= now && !attempts.Recent.Any(t => now - t < Window))
+            {
+                _attempts.Remove(address);
+            }
+        }
+
+        _cleanedAt = now;
     }
 
     private sealed class Attempts
