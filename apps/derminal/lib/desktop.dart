@@ -19,8 +19,6 @@ class DesktopWorkspace extends StatefulWidget {
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
 }
 
-enum _SessionAction { rename, group, pin, resume, close }
-
 class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   wm.Window? _window;
   wm.ListenerId? _listener;
@@ -36,13 +34,28 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   bool _maximized = false;
   String? _searchSid;
   final _filter = TextEditingController();
-  double _fraction = .5;
   AppState get app => widget.app;
 
   @override
   void initState() {
     super.initState();
+    FocusManager.instance.addListener(_trackPane);
     _attachWindow();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _window?.backgroundColor = DerminalTheme.of(context).ink.toNative();
+  }
+
+  @override
+  void didUpdateWidget(covariant DesktopWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_full && app.current == null) {
+      _full = false;
+      _window?.isFullScreen = false;
+    }
   }
 
   void _attachWindow() {
@@ -52,16 +65,19 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       if (window == null) return;
       window.title = 'DERMINAL';
       window.minimumSize = const Size(760, 460).toNative();
-      window.backgroundColor = DerminalColors.night.ink.toNative();
       window.titleBarStyle = wm.TitleBarStyle.hidden;
       window.isWindowControlButtonsVisible = false;
       _maximized = window.isMaximized;
       _listener = window.addListener((event) {
         switch (event) {
+          case wm.WindowFocusedEvent():
+            app.windowFocused = true;
+          case wm.WindowBlurredEvent():
+            app.windowFocused = false;
           case wm.WindowCloseRequestedEvent():
-            if (!_quitting && _trayIcon != null) {
+            if (!_quitting) {
               event.request.cancel();
-              window.hide();
+              _hideOrClose();
             }
           case wm.WindowMaximizedEvent() || wm.WindowRestoredEvent():
             if (mounted) setState(() => _maximized = window.isMaximized);
@@ -145,9 +161,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     window.focus();
   }
 
-  void _quit() {
+  Future<void> _quit() async {
+    if (_quitting) return;
     _quitting = true;
-    _window?.close();
+    await app.flushView();
+    if (mounted) _window?.close();
   }
 
   Future<void> _stop() async {
@@ -188,15 +206,25 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     if (_trayIcon == null) {
       _quit();
     } else {
+      app.windowFocused = false;
       _window?.hide();
     }
   }
 
+  void _trackPane() {
+    app.focusedPane = _focusedSession?.sid;
+  }
+
+  Session? get _focusedSession {
+    final pane = FocusManager.instance.primaryFocus?.context
+        ?.findAncestorWidgetOfExactType<TerminalPane>();
+    return app.sessions[pane?.session.sid] ?? app.current;
+  }
+
   void _search() {
-    if (app.selected != null) {
-      setState(
-        () => _searchSid = _searchSid == app.selected ? null : app.selected,
-      );
+    final sid = _focusedSession?.sid;
+    if (sid != null) {
+      setState(() => _searchSid = _searchSid == sid ? null : sid);
     }
   }
 
@@ -207,7 +235,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   }
 
   void _closeCurrent() {
-    if (app.current case final Session session) {
+    if (_focusedSession case final Session session) {
       unawaited(closeSession(context, app, session));
     }
   }
@@ -283,6 +311,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           Icons.add,
           () => unawaited(newSession(context, app)),
         ),
+      if (app.canWrite && app.hostSupports('powershell_claude'))
+        (
+          'PowerShell + Claude',
+          null,
+          Icons.terminal,
+          app.createPowerShellClaude,
+        ),
       if (app.current != null) ...[
         ('Find in terminal', 'Ctrl+Shift+F', Icons.search, _search),
         if (app.canWrite)
@@ -344,7 +379,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       context: context,
       builder: (_) => _CommandPalette(commands: commands),
     );
-    if (mounted) action?.call();
+    if (mounted && !app.locked) action?.call();
   }
 
   Widget _titleBar(BuildContext context) {
@@ -487,10 +522,12 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   Widget _tabs(BuildContext context) {
     final c = DerminalColors.of(context);
+    final style = c.layout.headerStyle;
+    final pills = style == HeaderStyle.pills;
     return Material(
       color: c.deck,
       child: SizedBox(
-        height: 41,
+        height: 38 + c.layout.spacing,
         child: Row(
           children: [
             Expanded(
@@ -506,16 +543,31 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                     return SizedBox.shrink(key: ValueKey(sid));
                   }
                   final active = app.selected == sid;
-                  return Material(
+                  return Padding(
                     key: ValueKey(sid),
-                    color: active ? c.ink : c.deck,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          right: BorderSide(color: c.rule),
-                          bottom: BorderSide(color: active ? c.signal : c.rule),
-                        ),
-                      ),
+                    padding: pills ? const EdgeInsets.all(3) : EdgeInsets.zero,
+                    child: Material(
+                      color: !active || style == HeaderStyle.underline
+                          ? c.deck
+                          : pills
+                          ? c.signal.withValues(alpha: .12)
+                          : c.ink,
+                      shape: pills
+                          ? RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(c.radius),
+                              side: active
+                                  ? BorderSide(color: c.signal)
+                                  : BorderSide.none,
+                            )
+                          : Border(
+                              right: style == HeaderStyle.tabs
+                                  ? BorderSide(color: c.rule)
+                                  : BorderSide.none,
+                              bottom: BorderSide(
+                                color: active ? c.signal : c.rule,
+                                width: active ? 2 : 1,
+                              ),
+                            ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -537,21 +589,24 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                             constraints: const BoxConstraints(maxWidth: 135),
                             child: InkWell(
                               onTap: () => app.select(sid),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 10,
-                                  horizontal: 2,
-                                ),
-                                child: Text(
-                                  session.title,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: active
-                                        ? FontWeight.w700
-                                        : FontWeight.w400,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    session.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.25,
+                                      fontWeight: active
+                                          ? FontWeight.w700
+                                          : FontWeight.w400,
+                                    ),
                                   ),
-                                ),
+                                  SessionBadge(app: app, session: session),
+                                ],
                               ),
                             ),
                           ),
@@ -636,54 +691,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       closeSearch: () => setState(() => _searchSid = null),
       onKeyEvent: _shortcuts,
       actions: [
-        if (!_full)
-          PopupMenuButton<_SessionAction>(
-            tooltip: 'Session actions',
-            enabled: app.canWrite,
-            icon: const Icon(Icons.more_horiz, size: 18),
-            padding: EdgeInsets.zero,
-            itemBuilder: (_) => [
-              const PopupMenuItem(
-                value: _SessionAction.rename,
-                child: Text('Rename'),
-              ),
-              const PopupMenuItem(
-                value: _SessionAction.group,
-                child: Text('Change project group'),
-              ),
-              PopupMenuItem(
-                value: _SessionAction.pin,
-                child: Text(session.pinned ? 'Unpin' : 'Pin'),
-              ),
-              if (!session.status.isLive &&
-                  canResume(app, session.claudeSessionId, session.cwd))
-                const PopupMenuItem(
-                  value: _SessionAction.resume,
-                  child: Text('Resume conversation'),
-                ),
-              const PopupMenuItem(
-                value: _SessionAction.close,
-                child: Text('Close session'),
-              ),
-            ],
-            onSelected: (action) {
-              switch (action) {
-                case _SessionAction.rename:
-                  unawaited(editSession(context, app, session, group: false));
-                case _SessionAction.group:
-                  unawaited(editSession(context, app, session, group: true));
-                case _SessionAction.pin:
-                  app.request('pin', {
-                    'sid': session.sid,
-                    'value': !session.pinned,
-                  });
-                case _SessionAction.resume:
-                  resumeSession(app, session.claudeSessionId, session.cwd);
-                case _SessionAction.close:
-                  unawaited(closeSession(context, app, session));
-              }
-            },
-          ),
+        if (!_full) SessionActions(app: app, session: session),
         if (_full)
           ToolButton(
             'Exit full screen (F11)',
@@ -741,23 +749,18 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
         final extent = (vertical ? limits.maxWidth : limits.maxHeight) - 6;
         final grip = Semantics(
           label: 'Resize terminal split',
-          onIncrease: () =>
-              setState(() => _fraction = (_fraction + .05).clamp(.22, .78)),
-          onDecrease: () =>
-              setState(() => _fraction = (_fraction - .05).clamp(.22, .78)),
+          onIncrease: () => app.resizeSplit(app.splitFraction + .05),
+          onDecrease: () => app.resizeSplit(app.splitFraction - .05),
           child: MouseRegion(
             cursor: vertical
                 ? SystemMouseCursors.resizeLeftRight
                 : SystemMouseCursors.resizeUpDown,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onDoubleTap: () => setState(() => _fraction = .5),
-              onPanUpdate: (event) => setState(
-                () => _fraction =
-                    (_fraction +
-                            (vertical ? event.delta.dx : event.delta.dy) /
-                                extent)
-                        .clamp(.22, .78),
+              onDoubleTap: () => app.resizeSplit(.5),
+              onPanUpdate: (event) => app.resizeSplit(
+                app.splitFraction +
+                    (vertical ? event.delta.dx : event.delta.dy) / extent,
               ),
               child: ColoredBox(
                 color: c.deck,
@@ -777,7 +780,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
         if (vertical) {
           return Row(
             children: [
-              SizedBox(width: extent * _fraction, child: _pane(primary)),
+              SizedBox(
+                width: extent * app.splitFraction,
+                child: _pane(primary),
+              ),
               SizedBox(width: 6, height: double.infinity, child: grip),
               Expanded(child: _pane(second, secondary: true)),
             ],
@@ -785,7 +791,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
         }
         return Column(
           children: [
-            SizedBox(height: extent * _fraction, child: _pane(primary)),
+            SizedBox(height: extent * app.splitFraction, child: _pane(primary)),
             SizedBox(height: 6, width: double.infinity, child: grip),
             Expanded(child: _pane(second, secondary: true)),
           ],
@@ -843,10 +849,20 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                         : 'Reconnect',
                   ),
                 )
+              else if (app.hostSupports('claude_account'))
+                Flexible(
+                  flex: 2,
+                  child: ClaudeAccountReadout(app, compact: true),
+                )
               else
-                Text(
-                  'Sessions keep running when you close the window.',
-                  style: TextStyle(color: c.muted, fontSize: 11),
+                Flexible(
+                  flex: 2,
+                  child: Text(
+                    'Sessions keep running when you close the window.',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: c.muted, fontSize: 11),
+                  ),
                 ),
             ],
           ),
@@ -861,6 +877,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       stop.isEnabled = app.online && !app.stopping;
     }
     final pane = _stage(context);
+    final sidebarRight =
+        DerminalTheme.of(context).layout.sidebarSide == SidebarSide.right;
     final details = _details && MediaQuery.sizeOf(context).width >= 1040
         ? app.current
         : null;
@@ -877,7 +895,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   Expanded(
                     child: Row(
                       children: [
-                        if (_sidebar) ...[
+                        if (_sidebar && !sidebarRight) ...[
                           _sidebarPanel(context),
                           const VerticalDivider(),
                         ],
@@ -890,6 +908,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                             ],
                           ),
                         ),
+                        if (_sidebar && sidebarRight) ...[
+                          const VerticalDivider(),
+                          _sidebarPanel(context),
+                        ],
                         if (details != null) ...[
                           const VerticalDivider(),
                           SizedBox(
@@ -950,6 +972,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     _trayIcon?.dispose();
     _trayMenu?.dispose();
     _trayImage?.dispose();
+    FocusManager.instance.removeListener(_trackPane);
     _filter.dispose();
     super.dispose();
   }

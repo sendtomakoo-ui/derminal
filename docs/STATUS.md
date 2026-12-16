@@ -1,74 +1,116 @@
-# DERMINAL build status
+# DERMINAL handoff, 2026-12-16
 
-Coordinator handoff for 2026-12-14. `docs/ARCHITECTURE.md` defines the plan. `docs/PROTOCOL.md` documents the wire fields from the host code.
+In 1.2.1, the Windows desktop and Android APK share one Flutter app. Both connect to the .NET host on the Windows computer. See the [release notes](../releases/CHANGELOG.md), [installation and upgrades](../releases/INSTALL.md) and [remote access](../releases/REMOTE-ACCESS.md).
 
-## Toolchain
+## Verification
 
-The tools are outside PATH. Setup made no global edits.
+**1.2.1+5 verification**
 
-- Flutter 3.50.3 stable runs from `Z:/DEVTOOLS/flutter/bin/flutter.bat`. The Android SDK at `Z:/DEVTOOLS/android-sdk` includes platforms 35/36/37 and build-tools 35/36.
-- Inno Setup 7.1.1 uses `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. The JDK 21 keytool is at `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
-- The build uses the .NET 10.0.301 SDK and Visual Studio Build Tools 2022. The user approved the User Account Control prompt to add the ATL component.
-- The user approved turning on Windows Developer Mode for Flutter plugin symlinks.
-- The PC runs Tailscale 1.92.5 and is signed in at 100.91.143.117 under the host name fraudkuna. Tailscale lists only the PC. The phone has not joined the network.
-- The active GitHub CLI account is sendtomakoo-ui. The repository at https://github.com/sendtomakoo-ui/derminal is private. The push on 2026-12-14 put origin/main at 03a1c86. The old repository Xaii-SR/derminal is empty and unused. Xaii-SR has an unverified email address. The user can delete the old repository.
-- `.pok/project.json` configures POK for Z:/DERMINAL. The `/unslop` skill uses `disable-model-invocation`. The user must type `/unslop`.
+**Passed:** The host passed 81/81 tests and Flutter passed 178/178. Dart checked 24 files without changes. Flutter analyze found no issues. All three release hashes matched.
 
-## Background worker reports
+**Verified at runtime:** The host reported 0 sessions. `--shutdown` stopped the host and `CloseMainWindow` closed the client. Silent Setup exited with code 0 without a restart. The Start menu shortcut launched client `1.2.1+5` and host `1.2.1` from `%LOCALAPPDATA%\Programs\DERMINAL`. The first status check could not reach the host. Once it was listening, `--status` returned `{"version":"1.2.1","running":true,"sessions":0}`.
 
-### host-sol
+Review fixes 2026-12-16: Passed
 
-Sol owns `host/`.
+The host caches Claude sign-in status for 10 seconds. It still refreshes the status early when you return to PowerShell. The command timeout remains five seconds.
 
-**DONE**
+| Status | Checks |
+|---|---|
+| Tested | Before the fixes, 6 host cases and 1 Flutter case reproduced all four issues. |
+| Passed | The Release host suite passed 81/81 tests and skipped 0. Dart checked the format of 24 files and made 0 changes. Flutter analyze found no issues. Flutter passed 178/178 tests. The [release build](../releases/BUILD.md) and all three SHA-256 checks passed. |
+| Verified at runtime | The packaged host returned `1.2.1` for `--version`. Windows Terminal ran the active Claude Code process, not DERMINAL. The installed 1.2.0 host reported 0 sessions. The tray command "Quit app only" closed the desktop app. The `--shutdown` command exited with code 0. Both processes exited without force. |
+| Verified at runtime | After a second check of the installer hash, silent Setup exited with code 0 without a restart. The installed runner, host and hook matched the staged executables. The Start menu shortcut launched the desktop app and host from `%LOCALAPPDATA%\Programs\DERMINAL`. The `--status` command exited with code 0 and returned `{"version":"1.2.1","running":true,"sessions":0}`. |
+| Not tested | The checks did not cover installation on a phone, native biometrics or real Claude sign-in changes. The user installs the APK. The biometric tests used a mock platform channel. |
 
-The worker finished the first pass. The Release build produced 0 warnings. The worker reported 38/38 xUnit tests passing. Publishing succeeded. The live ConPTY smoke test passed. The worker verified that the DERMINAL hooks merge with user hooks.
+### 1.2.0+3 verification
 
-**IN PROGRESS**
+| Status | Checks |
+|---|---|
+| Tested | The earlier run covered the host `dotnet` tests, Flutter formatting, analysis and tests, the Windows release build and the Android debug build. Packaging did not rerun the suite. |
+| Passed | The host passed 76/76 tests. Flutter passed 177/177 tests. Formatting, analysis and both builds passed. |
+| Passed | The [release build](../releases/BUILD.md) and all three SHA-256 checks passed. The package checks confirmed the Windows versions, ZIP contents, signed APK and notification icon. |
+| Verified at runtime | The staged host returned `1.2.0` for `--version` and exited with code 0. At 11:54 local time on 2026-12-16, `--status` reported 2 live sessions on the running `1.0.0` host. |
+| Verified at runtime | On 2026-12-16, Setup exited with code 0. The Start menu launched the app and host from `%LOCALAPPDATA%\Programs\DERMINAL`. The `--status` command confirmed that `1.2.0` was running with 0 sessions. |
+| Blocked | The `adb devices` command listed no devices. The Android check stopped before installation. |
+| Not tested | The checks did not cover the native clipboard, native notifications, the app on a phone or detection of real Claude sign-ins. |
 
-- The worker is writing loopback secure WebSocket integration tests for pairing, HMAC authentication, rate limiting, revocation, read-only access, `take_control`, deduplication, and `reset`.
-- Work continues on `--status` and `--shutdown`.
-- The worker is checking hook latency and `"async": true`.
-- Protocol additions include remoteAddress, approvedDirs for remote clients, and pair_closed.
+## Local release files
 
-### app-sol
+The 1.2.1+5 files in `releases/` match `releases/SHA256SUMS.txt`.
 
-Sol owns `apps/derminal` and `assets/`. The Windows release builds at `build/windows/x64/runner/Release/derminal.exe`. The worker verified that closing the window sends the app to the tray. The analyzer reported no issues. The worker reported 12 passing tests.
+| File | SHA-256 |
+|---|---|
+| `DERMINAL-Setup-Windows-x64.exe` | `732419c5630eb11e795719f5f544fcc46c6929a068a93776d7d3149c642b43e4` |
+| `DERMINAL-Portable-Windows-x64.zip` | `1eb371ea64c523fa37ebacda267be7d7528a6283a8669e139eaf57ffeec26d45` |
+| `DERMINAL-Android.apk` | `40dfe4284d0e562b48179a0f5de9d9b346db15b1a539daac2f05d2154b0a10b2` |
 
-At the time of this report, the APK built but was DEBUG-signed. The coordinator sent the request to change `build.gradle.kts:8` to read the `DERMINAL_KEY_PROPERTIES` environment variable. The worker still needed to confirm removal of the junction workaround and had not run an integration test against the published host. The worker intentionally omitted the foreground service.
+### Windows
 
-### pack-terra
+Authenticode reports "NotSigned" for installer `1.2.1`. The runner version is `1.2.1+5`. The host and hook both use `1.2.1.0`. The SHA-256 hashes of 373/373 files in the ZIP matched `releases/staging/f917c4b62d7e4e41a84fdbb404ad843b/package/`.
 
-The worker owns `packaging/`, `scripts/build-release.ps1`, and `releases/*.md`.
+### Android
 
-**DONE**
+The APK for `com.derminal.app` has version `1.2.1` and version code `5`. It supports `arm64-v8a`, `armeabi-v7a` and `x86_64`. The CRC and v2 signature checks passed. The only signer matched the [original certificate](#android-signing-continuity).
 
-The parse checks passed. At the time of this report, the worker had not run ISCC or the full build.
+### Rollback copies
 
-## Signing
+- `releases/staging/previous-1.2.1+4-5b0a3df928524a6798601e293b5e3ca8/` contains all three `1.2.1+4` packages and the manifest. Verification passed for 4/4 copies.
+- `releases/staging/previous-1.2.0-4722bc6365a34e33b6eeac4db69fb6ec/` contains all three `1.2.0+3` packages and the manifest. Verification passed for 4/4 copies.
+- `releases/staging/previous-1.1-before-1.2-32ca506375e24c108554c8942c77bb09/` contains the recovered `1.1.0+2` files and the regenerated manifest. The files matched 3/3 original hashes. Do not use the older build without the icon fix.
 
-The release keystore is `C:/Users/saiah/.derminal-signing/derminal-release.jks`. An access control check confirmed that only the user can access the keystore and `key.properties`. The certificate's SHA-256 fingerprint is `30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`. The user must back up the signing files.
+## Before updating
 
-## State at 2026-12-14 23:30
+- After the 1.2.1 reinstall, both processes ran from `%LOCALAPPDATA%\Programs\DERMINAL`. Check their paths before an upgrade. Do not delete or overwrite a staging folder while either program runs from it.
+- Save your work and finish every live terminal. Closing the window hides the app in the tray. "Quit app only" leaves the host running. Once no sessions are live, choose "Stop host" and confirm. Then choose "Quit app only". Do not force either process to quit.
+- Keep `%LOCALAPPDATA%\DERMINAL` for pairing and session metadata. Restarting the host ends live terminals and clears the output in memory. Resuming a saved conversation starts a new terminal. It does not restore the old process. DERMINAL cannot attach to live external terminals.
+- Older hosts and clients remain compatible. Update both to use all the changes in 1.2.0. The host grants control to a connection, not the shared `local` device identifier. See [architecture](ARCHITECTURE.md) and [protocol v1](PROTOCOL.md).
 
-The build produced the files in `releases/`. Their hashes passed verification. The APK signer was CN=DERMINAL. The installer returned NotSigned. The push went to the private repository at github.com/sendtomakoo-ui/derminal. The SHA256SUMS line ending fix for CRLF is complete.
+## Android signing continuity
 
-**Open:** Two local clients share the `local` device ID. One client can briefly appear to control a session that the other controls.
+Keep an encrypted offline backup of `derminal-release.jks` and `key.properties` from `%USERPROFILE%\.derminal-signing\`. Keep both files outside the repository and release packages. If either is missing, stop and restore the original files before you build. A replacement key cannot update the existing app in place. See [Android signing](../packaging/android/SIGNING.md).
 
-**Not tested:**
+Compare the APK signer's certificate with the SHA-256 fingerprint below. Do not use the APK file hash or the host's TLS fingerprint for this check.
 
-- Installing and uninstalling DERMINAL with the installer.
-- The folder picker and the confirmation before closing an active session.
-- Running the app on a phone, using cellular, and taking screenshots at multiple resolutions.
-- The Nemotron review.
+`30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`
 
-The user ran /unslop on 2026-12-14. Workers rewrote prose, UI text, and comments in 37 files. Host: format, build, and 41 tests passed. App: format, analyze, and 13 tests passed. Nobody checked the new UI text by hand.
+## Local build environment
 
-## Coordinator next steps
+- Run Flutter 3.50.3 with `Z:/DEVTOOLS/flutter/bin/flutter.bat`.
+- The Android SDK is in `Z:/DEVTOOLS/android-sdk`. Use compile SDK 37 and verify signatures with `build-tools/36.0.0/apksigner.bat`.
+- Run Inno Setup 7.1.1 with `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. The JDK 21 key tool is `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
+- The Windows build uses .NET SDK 10.0.301 and Visual Studio Build Tools 2022 with desktop C++ and ATL. Windows Developer Mode supports symbolic links for Flutter plugins.
 
-1. Wait for the host-sol and app-sol reports. Check the apksigner certificate and run the binaries to verify the claims.
-2. Run `scripts/build-release.ps1` with `DERMINAL_KEY_PROPERTIES` set. Verify the `releases/` artifacts, SHA256SUMS, and Authenticode status. Expect NotSigned.
-3. Run the setup executable, then launch DERMINAL and create a real Claude session. Take screenshots at the required resolutions.
-4. Use `reviewer` for an independent Nemotron review of the host security code. The user must type `/unslop` for the pass on interface text and documentation.
-5. Sign in to Tailscale on the PC and phone before testing pairing and cellular access. The test needs a physical phone. adb shows no device.
-6. Done: the private repository exists and main is pushed.
+## Verification for 1.1.0+2
+
+After packaging stage `d90f4a4c5551434699ae524fda1b0c24`, the full Release host and Flutter test suites ran again. Both suites, the analyzer and the format check exited with code 0.
+
+### Passed
+
+- The Release host suite matched the run before packaging: 56 tests passed, 0 failed and 0 skipped. The secure WebSocket tests checked certificate pinning. They did not establish phone or cellular connectivity.
+- Before the transcript fix, the host reported `first` instead of `final` for the model. After the fix, 3/3 focused checks passed. Two checks used real temporary ConPTY processes. One ended with a split but complete final JSON entry. The other ended with a truncated entry. The third check confirmed that the host reads the final entry once, at the end of the file.
+- The Release test host and bundled host DLLs each matched their own PDB identifier. Both PDBs recorded the current SHA-256 hashes of `ClaudeTranscript.cs` and `SessionManager.cs`.
+- Flutter reported 108 passing tests and no skips. The analyzer found no issues. Dart checked the format of 21 files and changed none. The [clipboard](../releases/INSTALL.md#copy-and-paste-in-a-terminal) and [Stay connected](../releases/REMOTE-ACCESS.md#stay-connected-on-android) tests used simulated input, a mock clipboard and a simulated Android service instead of native devices.
+- A second APK check found no changes to the signing certificate, icon mapping, application binary interfaces or merged manifest.
+- The original signer passed a separate `-VerifyOnly` check. Without a release signing configuration, Android's preflight checks allowed the debug build and rejected the release build as expected.
+- The earlier `1.1.0+2` build had the icon fix but not the transcript fix. All four backup files in `releases/staging/previous-1.1-before-transcript-b117518d9450404aa2ec7506f03ad462/` passed verification.
+- All three `1.0.0+1` binaries matched `SHA256SUMS.txt`. The SHA-256 hashes of all four copies in `releases/staging/previous-1.0-fd5b93f052944fc88ab00e1f8e1718b7/`, including the manifest, matched the originals.
+
+### Verified at runtime
+
+The isolated Windows app check ran before this packaging stage. It did not run again. The original test's runner, DLL, ICU and Flutter asset files matched the new stage by SHA-256 for 25/25 files. The test used a separate ahead-of-time build. It differed from the shipped build as expected. It kept preferences and the clipboard in memory and used a simulated loopback endpoint.
+
+In a private window, Ctrl+C copied selected text without sending input. The next Ctrl+C sent one interrupt, ETX. Ctrl+V sent multiple lines of Unicode text once without an extra Enter. Right-click copied the selection, then pasted it once.
+
+## Open checks for 1.1.0+2
+
+### Blocked
+
+- `packaging/android/test-signing.ps1` stopped after two failed runs. The first run created a key by mistake in a test profile. The second run confirmed that the script refused an empty profile, but `Set-Acl` required `SeSecurityPrivilege`. The corrected test passed a syntax check but did not run again. It still needs to check how the script handles an incomplete signing pair and whether it preserves existing file permissions.
+- Android Debug Bridge listed no devices at the start. Use a phone and an awake Windows computer on the same Tailscale network. Check the APK upgrade, pairing, permissions and reconnection over Wi-Fi and cellular data. Turn [Stay connected](../releases/REMOTE-ACCESS.md#stay-connected-on-android) on and off. Check biometric lock and session alerts.
+
+### Not tested
+
+- The transcript regression checks did not compare the packaged DLLs before and after the fix.
+- The isolated Windows check did not cover native key dispatch, the Windows clipboard, the shipped ahead-of-time build, a production host or a launch after installation.
+- Windows deployment still needs checks for setup, upgrade, uninstall and launch of the shipped desktop app. Use disposable sessions to check tray shutdown, folder selection, confirmation before closing an active session, simultaneous desktop clients and multiple window sizes.
+- To check native Windows keys and the clipboard after a [safe update](#before-updating) to `1.1.0+2`, open a disposable terminal. Select harmless text, press Ctrl+C and paste into Notepad to verify the copy. In Notepad, copy one harmless word without a newline. Press Ctrl+V at an empty terminal prompt. The word should appear once. DERMINAL should not send Enter.

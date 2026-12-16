@@ -1,23 +1,63 @@
-# Install DERMINAL
+# Install or update DERMINAL
 
-## Windows installer
+Use a trusted local build. Get `SHA256SUMS.txt` from a trusted source. Compare each file's SHA-256 hash with the matching entry in the list. [Check the installer publisher and APK signing certificate](BUILD.md#verify-the-release-files) before you install. Windows may warn about an unsigned installer.
 
-1. Download `DERMINAL-Setup-Windows-x64.exe` and compare its SHA-256 hash with `SHA256SUMS.txt` from a trusted source. The installer may be unsigned. Before you decide whether to run it, check its Authenticode status and publisher. Windows can show a security warning for an unsigned executable.
-2. Run the installer under the Windows account that will use DERMINAL. It installs to `%LOCALAPPDATA%\Programs\DERMINAL` by default. You do not need administrator privileges.
-3. Choose a desktop shortcut or **Start DERMINAL host at login** if you want either option. Open DERMINAL from the Start Menu or your desktop shortcut.
+## Update to 1.2.1
 
-To uninstall, open Installed apps in Windows. The uninstaller asks the host to shut down before it removes the program files and optional startup entry. It does not delete `%LOCALAPPDATA%\DERMINAL` or the paired-device information and session metadata in that directory.
+Check the [1.2.1 build status](../docs/STATUS.md#verification) first. Older packages use the same filenames.
 
-## Windows portable
+**Save your work first.** Stopping the host ends every live DERMINAL terminal and disconnects all devices. If anyone still needs a session, postpone the upgrade.
 
-1. Download `DERMINAL-Portable-Windows-x64.zip` and verify its hash.
-2. Extract the entire archive to a folder and run `derminal.exe`. Keep the `host` folder and the other extracted files next to the executable.
-3. To remove the portable program, stop the host and delete the extracted folder. The separate `%LOCALAPPDATA%\DERMINAL` directory stays on the PC.
+1. Finish and exit each live session. Open PowerShell in the old program folder. Run `.\host\derminal-host.exe --status` to check the host version and live session count. If you cannot reach the host, do not assume it has zero sessions.
+2. Quit any extra desktop clients. Closing the window hides the app in the tray. "Quit app only" leaves the host running. Once you confirm zero live sessions, right-click the remaining DERMINAL tray icon. Choose "Stop host" and confirm. Then choose "Quit app only". If the host is running without the app, run `.\host\derminal-host.exe --shutdown` in the old program folder instead.
+3. Wait for the app and host to exit. If you launched a previous build from `releases\staging`, do not delete or overwrite its folder while either program runs. If files remain locked, cancel the upgrade and check again. Do not force either process to quit or let Setup close a live session.
+4. Install in the existing location or extract the portable ZIP into a new folder. Start the new Windows app. Update Android in place with the same signing key. Keep `%LOCALAPPDATA%\DERMINAL` and the phone's app data.
 
-## Android APK
+The host keeps pairing and session metadata. It does not keep terminal output. "Resume conversation" opens an available saved conversation in a new terminal. It cannot restore the old process.
 
-1. Download `DERMINAL-Android.apk` and verify its hash against `SHA256SUMS.txt` from a trusted source.
-2. Open the APK on the phone. If Android blocks the install, open Android settings and allow **Install unknown apps** for the browser or file manager you used to open the APK. Return to the APK and install it. You can turn that permission off afterward.
-3. Open DERMINAL and follow [REMOTE-ACCESS.md](REMOTE-ACCESS.md) to pair the phone with the Windows host.
+## Windows x64
 
-Install an APK only if you trust its source. Android requires a compatible signing key for future in-place updates.
+Install Claude Code and sign in under the Windows account you will use for DERMINAL. The host looks for `claude.exe` or `claude.cmd` on `PATH` and in `%USERPROFILE%\.local\bin`.
+
+Choose one Windows package:
+
+- For the installer, run `DERMINAL-Setup-Windows-x64.exe` as that user. The default location is `%LOCALAPPDATA%\Programs\DERMINAL`. You can add a desktop shortcut or start the host at sign-in. Open DERMINAL from the Start menu.
+- For the portable app, extract all of `DERMINAL-Portable-Windows-x64.zip` into its own folder. Run `derminal.exe`. Keep the `host` folder and other files beside it. Before you move a portable copy, open Settings and turn off "Start host at login". Turn it back on in the new location if needed.
+
+Both packages use the same host data for each Windows user. Before you remove either copy, follow the shutdown steps above. For the installed app, use "Installed apps". For the portable app, delete the extracted folder. Neither method removes `%LOCALAPPDATA%\DERMINAL`.
+
+## Android
+
+1. Verify `DERMINAL-Android.apk` against the [expected signing certificate](../docs/STATUS.md#android-signing-continuity). For an update, install over the existing app. If Android reports a signer conflict, stop and get an APK with the correct signature. Do not uninstall the app to bypass the warning.
+2. Open the APK on the phone. If needed, allow "Install unknown apps" for the browser or file manager you used. Turn that permission off after installation.
+3. Open DERMINAL. For your first connection, follow the [remote access instructions](REMOTE-ACCESS.md) to pair with the Windows host.
+
+## New sessions
+
+Choose "New session". The first two options let you enter a title and group before you start.
+
+- PowerShell + Claude comes first and is the default. It opens PowerShell in the Windows user's home folder and runs `claude`. Exit Claude to return to the PowerShell prompt. Here is an example: `PS C:\Users\<user>>`.
+- "Claude in folder…" starts Claude in a folder you choose.
+- "Resume conversation…" lets you search saved conversations and reopen one in a new terminal.
+
+You cannot start a plain terminal. For remote sessions, approve the folder on the Windows computer first. For PowerShell + Claude, approve the Windows user's home folder.
+
+If DERMINAL shows "Signed out of Claude", run `claude` at the PowerShell prompt. Enter `/login` in Claude.
+
+<a id="copy-and-paste-in-a-terminal"></a>
+
+## Copy and paste
+
+### Windows
+
+Drag to select text. Hold Shift if the terminal program captures the mouse. Ctrl+C copies selected text. If you have control and select nothing, Ctrl+C sends an interrupt. Ctrl+Shift+C and Ctrl+Insert only copy.
+
+To paste, press Ctrl+V, Ctrl+Shift+V or Shift+Insert. Right-click to choose Copy, Paste, Select all or Clear selection.
+
+### Android
+
+Long-press text to choose Copy, Paste or Select all. You can also tap Paste in the pane header menu or keyboard row.
+
+### Paste limits
+
+Read-only devices can copy. If you paste without control, DERMINAL shows a message instead of sending text. Paste does not add Enter. Line breaks in the text can submit commands. To add Enter, open "Compose text" and choose "Send with Enter". If the UTF-8 text and terminal framing exceed 64 KiB, send smaller selections.

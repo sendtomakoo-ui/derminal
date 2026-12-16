@@ -5,9 +5,21 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val signingFile = System.getenv("DERMINAL_KEY_PROPERTIES")?.let { file(it) }?.takeIf { it.isFile }
+val signingFile = System.getenv("DERMINAL_KEY_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { file(it) }?.takeIf { it.isFile }
 val signing = Properties().apply {
     signingFile?.inputStream()?.use { load(it) }
+}
+val hasReleaseSigning = signing.getProperty("keyAlias") == "derminal" &&
+    listOf("storeFile", "storePassword", "keyPassword").all { !signing.getProperty(it).isNullOrBlank() } &&
+    file(signing.getProperty("storeFile")).isFile
+
+// Guard the release variant, including aggregate assemble/bundle tasks, without blocking debug builds.
+if (!hasReleaseSigning) {
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        doFirst {
+            throw GradleException("Set DERMINAL_KEY_PROPERTIES to the original release signing configuration.")
+        }
+    }
 }
 
 android {
@@ -30,7 +42,7 @@ android {
     }
 
     signingConfigs {
-        if (signingFile != null) {
+        if (hasReleaseSigning) {
             create("release") {
                 storeFile = file(signing.getProperty("storeFile"))
                 storePassword = signing.getProperty("storePassword")
@@ -42,7 +54,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName(if (signingFile != null) "release" else "debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 }

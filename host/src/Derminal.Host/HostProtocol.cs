@@ -10,6 +10,7 @@ namespace Derminal.Host;
 
 internal sealed class HostProtocol
 {
+    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied"];
     private readonly HostStore _store;
     private readonly SessionManager _sessions;
     private readonly HostLog _log;
@@ -23,6 +24,7 @@ internal sealed class HostProtocol
     private readonly PairingCodes _codes = new();
     private readonly AuthFailures _failures = new();
     private IPEndPoint? _remoteEndpoint;
+    private ClaudeAccount _account = ClaudeAccount.Unknown;
 
     public HostProtocol(HostStore store, SessionManager sessions, HostLog log, byte[] localToken, string fingerprint,
         Action shutdown, TimeProvider? clock = null)
@@ -34,16 +36,6 @@ internal sealed class HostProtocol
         _fingerprint = fingerprint;
         _shutdown = shutdown;
         _clock = clock ?? TimeProvider.System;
-        sessions.Changed += item => Broadcast(new { t = "session_update", item });
-        sessions.Removed += sid =>
-        {
-            foreach (var client in _clients.Values)
-            {
-                client.Unsubscribe(sid);
-            }
-
-            Broadcast(new { t = "session_removed", sid });
-        };
         sessions.OutputReady += sid =>
         {
             foreach (var client in _clients.Values)
@@ -52,6 +44,20 @@ internal sealed class HostProtocol
             }
         };
     }
+
+    public void UpdateAccount(ClaudeAccount account)
+    {
+        lock (_security)
+        {
+            if (_account != account)
+            {
+                _account = account;
+                Broadcast(HostStatus());
+            }
+        }
+    }
+
+    private object HostStatus() => new { t = "host_status", claudeAccount = _account };
 
     public void UpdateAddress(IPEndPoint? endpoint)
     {
@@ -86,12 +92,13 @@ internal sealed class HostProtocol
             return;
         }
 
+        IDisposable? metadata = null;
         try
         {
             string? nonce = local ? null : Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             if (!local)
             {
-                client.Send(new { t = "hello", nonce, hostName = Environment.MachineName, version = Program.Version }, sensitive: true);
+                client.Send(new { t = "hello", nonce, hostName = Environment.MachineName, version = Program.Version, capabilities = Capabilities }, sensitive: true);
             }
 
             using var handshake = CancellationTokenSource.CreateLinkedTokenSource(client.Cancellation);
@@ -120,7 +127,8 @@ internal sealed class HostProtocol
                     return;
                 }
 
-                if (!Authenticate(client, first.RootElement, nonce))
+                metadata = Authenticate(client, first.RootElement, nonce);
+                if (metadata is null)
                 {
                     return;
                 }
@@ -148,6 +156,7 @@ internal sealed class HostProtocol
         }
         finally
         {
+            metadata?.Dispose();
             _clients.TryRemove(client.Id, out _);
             if (client.Identity is { } identity)
             {
@@ -158,14 +167,14 @@ internal sealed class HostProtocol
         }
     }
 
-    private bool Authenticate(WireConnection client, JsonElement message, string? nonce)
+    private IDisposable? Authenticate(WireConnection client, JsonElement message, string? nonce)
     {
         lock (_security)
         {
             if (Blocked(client.Ip))
             {
                 client.End(new { t = "auth_fail" });
-                return false;
+                return null;
             }
 
             string? id = null;
@@ -195,14 +204,24 @@ internal sealed class HostProtocol
             if (id is null)
             {
                 Fail(client);
-                return false;
+                return null;
             }
 
+            client.SnapshotPages = message.Field("clientCapabilities") is { ValueKind: JsonValueKind.Array } features &&
+                features.EnumerateArray().Any(static feature => feature.StringValue() == "snapshot_pages");
             SendAuth(client, id, readOnly);
             var identity = new ClientIdentity(client.Id, id, client.Local, readOnly, client.Ip.ToString());
             client.Identity = identity;
             _store.Audit("connect", id, null, identity.Ip);
-            return true;
+            return _sessions.Subscribe(items =>
+            {
+                client.SendSnapshot(items, _log);
+                client.Send(HostStatus());
+            }, item => client.Send(new { t = "session_update", item = WireJson.ForWire(item) }), sid =>
+            {
+                client.Unsubscribe(sid);
+                client.Send(new { t = "session_removed", sid });
+            });
         }
     }
 
@@ -290,7 +309,17 @@ internal sealed class HostProtocol
         switch (type)
         {
             case "list":
-                client.Send(new { t = "sessions", items = _sessions.List() });
+                _sessions.SendSnapshot(items => client.SendSnapshot(items, _log));
+                break;
+            case "theme_get":
+                lock (_security)
+                {
+                    client.Send(new { t = "theme", json = _store.Theme() });
+                }
+
+                break;
+            case "theme_set":
+                SetTheme(client, identity, message.Field("json"));
                 break;
             case "discover":
                 var (live, resumable) = _sessions.Discover();
@@ -321,7 +350,15 @@ internal sealed class HostProtocol
                 MaybeError(client, _sessions.Resize(identity, sid, (short)cols, (short)rows));
                 break;
             case "take_control" when sid != Guid.Empty:
-                MaybeError(client, _sessions.TakeControl(identity, sid));
+                if (_sessions.TakeControl(identity, sid) is { } denial)
+                {
+                    client.Send(new
+                    {
+                        t = "error", code = "control_denied", sid, reason = denial,
+                        id = message.Uuid("id", out Guid takeoverId) ? takeoverId : (Guid?)null
+                    });
+                }
+
                 break;
             case "create" or "resume":
                 Launch(client, identity, type, message);
@@ -388,15 +425,38 @@ internal sealed class HostProtocol
 
         string? title = message.Text("title");
         string? group = message.Text("group");
-        Guid resume = Guid.Empty;
-        if (message.Text("cwd") is not { Length: > 0 and <= 4096 } cwd || title is { Length: > 256 } || group is { Length: > 128 } ||
-            (type == "resume" && !message.Uuid("claudeSessionId", out resume)))
+        if (title is { Length: > 256 } || group is { Length: > 128 })
         {
             Error(client, "invalid_request", requestId);
             return;
         }
 
-        var (sid, error) = _sessions.Create(identity, cwd, resume == Guid.Empty ? null : resume, title, group);
+        Guid sid;
+        string? error;
+        if (message.Field("mode").ValueKind != JsonValueKind.Undefined)
+        {
+            if (type != "create" || message.Text("mode") != "powershellClaude" ||
+                message.Field("cwd").ValueKind != JsonValueKind.Undefined || message.Field("resume").ValueKind != JsonValueKind.Undefined ||
+                message.Field("claudeSessionId").ValueKind != JsonValueKind.Undefined)
+            {
+                Error(client, "invalid_request", requestId);
+                return;
+            }
+
+            (sid, error) = _sessions.CreatePowerShellClaude(identity, title, group);
+        }
+        else
+        {
+            Guid resume = Guid.Empty;
+            if (message.Text("cwd") is not { Length: > 0 and <= 4096 } cwd || (type == "resume" && !message.Uuid("claudeSessionId", out resume)))
+            {
+                Error(client, "invalid_request", requestId);
+                return;
+            }
+
+            (sid, error) = _sessions.Create(identity, cwd, resume == Guid.Empty ? null : resume, title, group);
+        }
+
         if (error is not null)
         {
             Error(client, error, requestId);
@@ -494,6 +554,53 @@ internal sealed class HostProtocol
         }
     }
 
+    private void SetTheme(WireConnection client, ClientIdentity identity, JsonElement json)
+    {
+        lock (_security)
+        {
+            if (!identity.CanWrite)
+            {
+                Error(client, "read_only");
+                return;
+            }
+
+            if (json.ValueKind != JsonValueKind.Object)
+            {
+                Error(client, "invalid_request");
+                return;
+            }
+
+            string raw;
+            try
+            {
+                raw = json.GetRawText();
+                if (Encoding.UTF8.GetByteCount(raw) > 64 * 1024)
+                {
+                    Error(client, "theme_too_large");
+                    return;
+                }
+
+                // JsonDocument defers decoding escapes. Reject unpaired surrogates before committing.
+                var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(raw));
+                while (reader.Read())
+                {
+                    if (reader.TokenType is JsonTokenType.PropertyName or JsonTokenType.String)
+                    {
+                        _ = reader.GetString();
+                    }
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                Error(client, "invalid_request");
+                return;
+            }
+
+            _store.SaveTheme(raw);
+            Broadcast(new { t = "theme", json }, except: client);
+        }
+    }
+
     private void Settings(WireConnection client, JsonElement message)
     {
         lock (_security)
@@ -557,11 +664,11 @@ internal sealed class HostProtocol
         }
     }
 
-    private void Broadcast(object message, bool localOnly = false)
+    private void Broadcast(object message, bool localOnly = false, WireConnection? except = null)
     {
         foreach (var client in _clients.Values)
         {
-            if (client.Identity is { Active: true } identity && (!localOnly || identity.Local))
+            if (client != except && client.Identity is { Active: true } identity && (!localOnly || identity.Local))
             {
                 client.Send(message);
             }
@@ -574,6 +681,7 @@ internal sealed class HostProtocol
         deviceId,
         connectionId = client.Id,
         readOnly,
+        capabilities = Capabilities,
         approvedDirs = client.Local ? null : _store.Settings().ApprovedDirs,
     }, sensitive: true);
 

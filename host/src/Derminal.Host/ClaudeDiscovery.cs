@@ -3,16 +3,24 @@ using System.Text.Json;
 
 namespace Derminal.Host;
 
-internal sealed class ClaudeDiscovery(string claudeHome)
+internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 {
     private readonly string _projects = Path.Combine(claudeHome, "projects");
     private readonly string _registry = Path.Combine(claudeHome, "sessions");
 
-    public LiveSession[] Live() => ReadLive().OrderByDescending(static item => item.UpdatedAt).Take(256).ToArray();
+    public (LiveSession[] Live, ResumableSession[] Resumable) Discover(IEnumerable<Guid> managed, Func<Process, bool>? shellChild = null)
+    {
+        var active = managed.ToHashSet();
+        var live = ReadLive(shellChild).ToArray();
+        active.UnionWith(live.Where(static row => row.ShellChild).Select(static row => row.Session.SessionId));
+        var external = live.Select(static row => row.Session).Where(item => !active.Contains(item.SessionId)).ToArray();
+        active.UnionWith(external.Select(static item => item.SessionId));
+        return (external.OrderByDescending(static item => item.UpdatedAt).Take(256).ToArray(), Resumable(active));
+    }
 
-    public bool IsSessionLive(Guid id) => ReadLive().Any(item => item.SessionId == id);
+    public bool IsSessionLive(Guid id) => ReadLive().Any(row => row.Session.SessionId == id);
 
-    private IEnumerable<LiveSession> ReadLive()
+    private IEnumerable<(LiveSession Session, bool ShellChild)> ReadLive(Func<Process, bool>? shellChild = null)
     {
         if (!Directory.Exists(_registry))
         {
@@ -22,45 +30,44 @@ internal sealed class ClaudeDiscovery(string claudeHome)
         foreach (string path in Directory.EnumerateFiles(_registry, "*.json", FileOptions))
         {
             if (!int.TryParse(Path.GetFileNameWithoutExtension(path), System.Globalization.CultureInfo.InvariantCulture, out int pid) ||
-                pid <= 0 || !IsAlive(pid))
+                pid <= 0)
             {
                 continue;
             }
 
-            LiveSession? session = null;
+            LiveSession? session;
+            bool owned;
             try
             {
-                using var file = JsonLines.Open(path);
-                if (file.Length > 64 * 1024)
+                using var process = Process.GetProcessById(pid);
+                session = ReadRegistration(pid, process.StartTime.ToUniversalTime());
+                if (session is null || process.HasExited)
                 {
                     continue;
                 }
 
-                using var doc = JsonDocument.Parse(file);
-                var row = doc.RootElement;
-                if (row.Integer("pid", out int jsonPid) && jsonPid == pid && row.Uuid("sessionId", out var sessionId) &&
-                    Limit(row.Text("cwd"), 4096) is { Length: > 0 } cwd)
-                {
-                    session = new(pid, sessionId, cwd, Limit(row.Text("name"), 256), Limit(row.Text("status"), 64),
-                        Timestamp(row.Field("updatedAt")), Limit(row.Text("kind"), 64));
-                }
+                owned = shellChild?.Invoke(process) == true;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                // Claude can remove or rewrite a session file during the scan.
+                // The process exited between enumeration and opening its handle.
+                continue;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or System.ComponentModel.Win32Exception)
+            {
+                log?.Write("claude_discovery_failed", ex);
+                continue;
             }
 
-            if (session is not null)
-            {
-                yield return session;
-            }
+            yield return (session, owned);
         }
     }
 
-    public ResumableSession[] Resumable()
+    private ResumableSession[] Resumable(HashSet<Guid> active)
     {
         var candidates = Projects().SelectMany(static dir => Directory.EnumerateFiles(dir, "*.jsonl", FileOptions))
-            .Take(4096).Where(static file => Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out _))
+            .Take(4096).Where(file => Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out Guid id) &&
+                id != Guid.Empty && !active.Contains(id))
             .Select(static file => (File: file, Modified: Modified(file)))
             .OrderByDescending(static item => item.Modified).Take(128);
         return candidates.Select(static item => ReadConversation(item.File, item.Modified))
@@ -133,7 +140,7 @@ internal sealed class ClaudeDiscovery(string claudeHome)
                 }
 
                 return cwd is null || prompt is null;
-            });
+            }, includeFinalLine: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -144,16 +151,35 @@ internal sealed class ClaudeDiscovery(string claudeHome)
             ? new(id, cwd, prompt, modified) : null;
     }
 
-    private static bool IsAlive(int pid)
+    internal LiveSession? ReadRegistration(int pid, DateTimeOffset processStart)
     {
+        string path = Path.Combine(_registry, pid.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json");
         try
         {
-            using var process = Process.GetProcessById(pid);
-            return !process.HasExited;
+            using var file = JsonLines.Open(path);
+            // A stale registration can have the same PID as a completely unrelated new process.
+            if (file.Length > 64 * 1024 || File.GetLastWriteTimeUtc(file.SafeFileHandle) < processStart.UtcDateTime)
+            {
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(file);
+            var row = doc.RootElement;
+            if (Timestamp(row.Field("startedAt")) is { } started && started.ToUnixTimeMilliseconds() < processStart.ToUnixTimeMilliseconds())
+            {
+                return null;
+            }
+
+            return row.Integer("pid", out int jsonPid) && jsonPid == pid && row.Uuid("sessionId", out var sessionId) &&
+                Limit(row.Text("cwd"), 4096) is { Length: > 0 } cwd
+                ? new(pid, sessionId, cwd, Limit(row.Text("name"), 256), Limit(row.Text("status"), 64),
+                    Timestamp(row.Field("updatedAt")), Limit(row.Text("kind"), 64))
+                : null;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return false;
+            // Most Node processes have no Claude registration. A live one can also disappear during a scan.
+            return null;
         }
     }
 

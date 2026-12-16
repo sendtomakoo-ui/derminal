@@ -46,6 +46,24 @@ internal static partial class ClaudeCommand
         return (cmd, $"\"{cmd}\" /d /s /v:off /c \"\"{claude}\" {args}\"");
     }
 
+    public static (string Executable, string CommandLine) PowerShellArguments(string? claude)
+    {
+        string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        string launch = "claude";
+        if (claude is not null)
+        {
+            // PowerShell also treats smart quotes as single-quote delimiters.
+            foreach (char quote in new[] { '\'', '‘', '’', '‚', '‛' })
+            {
+                claude = claude.Replace(quote.ToString(), new string(quote, 2), StringComparison.Ordinal);
+            }
+
+            launch = $"& '{claude}'";
+        }
+
+        return (shell, $"\"{shell}\" -NoLogo -NoExit -Command \"{launch}\"");
+    }
+
     public static byte[] HookSettings(string hookExecutable)
     {
         string quoted = "'" + hookExecutable.Replace('\\', '/').Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
@@ -58,7 +76,7 @@ internal static partial class ClaudeCommand
         return JsonSerializer.SerializeToUtf8Bytes(new { hooks }, WireJson.Options);
     }
 
-    public static unsafe string EnvironmentBlock(Guid sid, int hookPort, byte[] hookToken)
+    public static unsafe string EnvironmentBlock(Guid sid = default, int hookPort = 0, byte[]? hookToken = null)
     {
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         char* block = GetEnvironmentStrings();
@@ -86,9 +104,19 @@ internal static partial class ClaudeCommand
             FreeEnvironmentStrings(block);
         }
 
-        env["DERMINAL_SID"] = sid.ToString("D");
-        env["DERMINAL_HOOK_PORT"] = hookPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        env["DERMINAL_HOOK_TOKEN"] = System.Text.Encoding.ASCII.GetString(hookToken);
+        if (hookToken is null)
+        {
+            env.Remove("DERMINAL_SID");
+            env.Remove("DERMINAL_HOOK_PORT");
+            env.Remove("DERMINAL_HOOK_TOKEN");
+        }
+        else
+        {
+            env["DERMINAL_SID"] = sid.ToString("D");
+            env["DERMINAL_HOOK_PORT"] = hookPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            env["DERMINAL_HOOK_TOKEN"] = System.Text.Encoding.ASCII.GetString(hookToken);
+        }
+
         return string.Join('\0', env.Select(static item => $"{item.Key}={item.Value}")) + "\0\0";
     }
 

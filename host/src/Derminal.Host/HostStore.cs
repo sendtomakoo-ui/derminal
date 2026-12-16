@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace Derminal.Host;
@@ -23,19 +24,58 @@ internal sealed class HostStore : IDisposable
                     device_id TEXT PRIMARY KEY, device_name TEXT NOT NULL, platform TEXT NOT NULL,
                     secret BLOB NOT NULL, read_only INTEGER NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT);
                 CREATE TABLE IF NOT EXISTS sessions (
-                    sid TEXT PRIMARY KEY, claude_session_id TEXT NOT NULL, metadata TEXT NOT NULL);
+                    sid TEXT PRIMARY KEY, claude_session_id TEXT, metadata TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS IX_sessions_claude ON sessions(claude_session_id);
                 CREATE TABLE IF NOT EXISTS audit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL,
                     device_id TEXT, sid TEXT, ip TEXT);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS theme (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
                 """);
+            MigrateSessions();
         }
         catch
         {
             _db.Dispose();
             throw;
         }
+    }
+
+    private void MigrateSessions()
+    {
+        using var query = Command("SELECT [notnull] FROM pragma_table_info('sessions') WHERE name='claude_session_id'");
+        if (query.ExecuteScalar() is not 1L)
+        {
+            return;
+        }
+
+        // Rebuild the legacy table and restore all explicit indexes. The primary key recreates its own index.
+        using var transaction = _db.BeginTransaction();
+        query.Transaction = transaction;
+        query.CommandText = "SELECT sql FROM sqlite_schema WHERE type='index' AND tbl_name='sessions' AND sql IS NOT NULL";
+        var indexes = new List<string>();
+        using (var rows = query.ExecuteReader())
+        {
+            while (rows.Read())
+            {
+                indexes.Add(rows.GetString(0));
+            }
+        }
+
+        query.CommandText = """
+            CREATE TABLE sessions_new (sid TEXT PRIMARY KEY, claude_session_id TEXT, metadata TEXT NOT NULL);
+            INSERT INTO sessions_new SELECT sid, claude_session_id, metadata FROM sessions;
+            DROP TABLE sessions;
+            ALTER TABLE sessions_new RENAME TO sessions;
+            """;
+        query.ExecuteNonQuery();
+        foreach (string index in indexes)
+        {
+            query.CommandText = index;
+            query.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
     }
 
     public SessionItem[] Sessions()
@@ -79,6 +119,29 @@ internal sealed class HostStore : IDisposable
     public void Save(HostSettings settings) => Execute("""
         INSERT INTO settings(id, value) VALUES(1,$value) ON CONFLICT(id) DO UPDATE SET value=excluded.value
         """, ("$value", JsonSerializer.Serialize(settings, WireJson.Options)));
+
+    public JsonElement Theme()
+    {
+        lock (_gate)
+        {
+            using var query = Command("SELECT value FROM theme WHERE id=1");
+            return JsonElement.Parse(query.ExecuteScalar() as string ?? "null");
+        }
+    }
+
+    public void SaveTheme(string json)
+    {
+        lock (_gate)
+        {
+            using var transaction = _db.BeginTransaction();
+            using var command = Command("""
+                INSERT INTO theme(id, value) VALUES(1,$value) ON CONFLICT(id) DO UPDATE SET value=excluded.value
+                """, ("$value", json));
+            command.Transaction = transaction;
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
 
     public void AddDevice(DeviceItem device, byte[] secret) => Execute("""
         INSERT INTO devices(device_id, device_name, platform, secret, read_only, created_at, last_seen_at)
@@ -181,7 +244,8 @@ internal sealed class HostStore : IDisposable
 internal sealed record HostSettings(string[] ApprovedDirs, int ScrollbackBytes, bool Startup);
 internal sealed record DeviceItem(Guid DeviceId, string DeviceName, string Platform, bool ReadOnly, DateTimeOffset CreatedAt, DateTimeOffset? LastSeenAt);
 internal sealed record AuditItem(long Id, DateTimeOffset At, string Event, string? DeviceId, Guid? Sid, string? Ip);
-internal sealed record SessionItem(Guid Sid, Guid ClaudeSessionId, string Title, string Cwd, string Group, bool Pinned,
+internal sealed record SessionItem(Guid Sid, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] Guid? ClaudeSessionId,
+    string Title, string Cwd, string Group, bool Pinned,
     string Kind, string Status, DateTimeOffset StartedAt, DateTimeOffset LastActivityAt, int? ExitCode,
     string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset, string? Reason = null,
-    Guid? ControllerConnectionId = null);
+    Guid? ControllerConnectionId = null, string? Activity = null);
