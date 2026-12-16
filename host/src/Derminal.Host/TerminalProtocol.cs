@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text.Json;
 
@@ -152,12 +153,95 @@ internal static class WireJson
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
+    public static SessionItem ForWire(SessionItem item) => item.Activity is "claude" or "powershell" or "unknown"
+        ? item : item with { Activity = "unknown" };
+
+    // The socket writer finishes each send before advancing this iterator and reusing the page buffer.
+    public static IEnumerable<ReadOnlyMemory<byte>> SessionPages(SessionItem[] items, bool paged, int budget, HostLog log)
+    {
+        var page = new ArrayBufferWriter<byte>();
+        int index = 0;
+        bool more;
+        do
+        {
+            page.ResetWrittenCount();
+            page.Write("{\"t\":\"sessions\",\"items\":["u8);
+            int header = page.WrittenCount;
+            bool hasItems = false;
+            while (index < items.Length)
+            {
+                var session = ForWire(items[index]);
+                byte[] item = JsonSerializer.SerializeToUtf8Bytes(session, Options);
+                int suffix = paged && index + 1 < items.Length ? "],\"more\":true}"u8.Length : "]}"u8.Length;
+                if (item.Length >= budget - header - suffix)
+                {
+                    // Keep identity and live state even when metadata cannot fit on an empty page.
+                    log.Write("session_item_truncated");
+                    item = JsonSerializer.SerializeToUtf8Bytes(session with
+                    {
+                        Title = session.Title is { Length: > 0 and <= 256 } ? session.Title : "…",
+                        Cwd = string.Empty, Group = string.Empty, Model = null, Reason = null,
+                    }, Options);
+                }
+
+                if (item.Length >= budget - page.WrittenCount - (hasItems ? 1 : 0) - suffix)
+                {
+                    if (!paged)
+                    {
+                        log.Write("sessions_truncated");
+                        break;
+                    }
+
+                    if (hasItems)
+                    {
+                        break;
+                    }
+
+                    // Even a page of its own cannot carry this record. Do not loop or send an oversized frame.
+                    log.Write("session_item_too_large");
+                    index++;
+                    continue;
+                }
+
+                if (hasItems)
+                {
+                    page.Write(","u8);
+                }
+
+                page.Write(item);
+                hasItems = true;
+                index++;
+            }
+
+            more = paged && index < items.Length;
+            page.Write(more ? "],\"more\":true}"u8 : "]}"u8);
+            yield return page.WrittenMemory;
+        }
+        while (more);
+    }
+
     public static JsonElement Field(this JsonElement obj, string name) =>
         obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) ? value : default;
 
     public static string? Text(this JsonElement obj, string name) => obj.Field(name).StringValue();
 
-    public static string? StringValue(this JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    public static string? StringValue(this JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException)
+        {
+            // JSON parsing can defer detection of an unpaired Unicode escape until GetString.
+            return null;
+        }
+    }
 
     public static bool Uuid(this JsonElement obj, string name, out Guid value) =>
         Guid.TryParseExact(obj.Text(name), "D", out value) && value != Guid.Empty;

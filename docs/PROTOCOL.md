@@ -24,6 +24,14 @@ For `auth`, use the device's raw 32-byte secret as the HMAC-SHA256 key. Authenti
 
 The host replies to a failed handshake with `auth_fail`. After five failures from one IP address in 60 seconds, it blocks that address for five minutes. Blocked upgrades return HTTP 429.
 
+### Capabilities and initial state
+
+The remote `hello` and every `auth_ok` advertise `capabilities: ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied"]`. Check the host list before using a feature. Treat a missing list as empty. Only pagination needs a client opt-in: include `"clientCapabilities":["snapshot_pages"]` in `local_auth` or `auth`. It does not change the HMAC input. Unknown capabilities are ignored.
+
+The first `auth_ok` automatically subscribes the socket to session metadata. The host sends the complete `sessions` snapshot (possibly several messages), then the current `host_status`, then incremental changes. A permissions-only `auth_ok` does not repeat this sequence. `list` requests another ordered snapshot without resubscribing. A snapshot always precedes updates or removals made after it was captured. This subscription ends on disconnect and is independent of terminal `subscribe` and `unsubscribe`.
+
+Each `sessions` message is a complete JSON object smaller than 2 MiB in UTF-8 before compression. With `snapshot_pages`, append `items` in order while `more` is true; replace the old list only after the final page, which omits `more`. No other messages interleave the pages. If an item alone exceeds the page limit, the host logs `session_item_truncated` and sends its ID and state with reduced metadata; stored metadata is unchanged. Without opt-in the host sends one message, logging `sessions_truncated` and omitting trailing items if necessary instead of disconnecting. Reconnect with pagination to retrieve the full list.
+
 ### Local HTTP management
 
 `GET /status` with `Authorization: Bearer <token>` returns `{version: string, running: true, sessions: integer}`. The session count includes only live sessions. `POST /shutdown` with the same authorization returns HTTP 204 and starts a graceful shutdown. The remote listener does not serve these routes.
@@ -32,19 +40,24 @@ The host also has a local POST route for hooks at `/hook/<sid>`. It uses a disti
 
 ## Messages from client to host
 
+The 512 KiB limit applies to the complete client JSON text message, including JSON escaping, not to each WebSocket fragment. The host rejects oversized or non-text messages before dispatch, so clients cannot rely on receiving a `nack` for rejected input.
+
 | `t` | Fields | Result and restrictions |
 |---|---|---|
-| `local_auth` | `token: string` | Send this first on loopback. The host replies with `auth_ok` or `auth_fail`. |
-| `auth` | `deviceId: uuid`, `mac: string` | Send this first after a remote `hello`. The host replies with `auth_ok` or `auth_fail`. |
+| `local_auth` | `token: string`, `clientCapabilities?: string[]` | Send this first on loopback. The host replies with `auth_ok` or `auth_fail`. |
+| `auth` | `deviceId: uuid`, `mac: string`, `clientCapabilities?: string[]` | Send this first after a remote `hello`. The host replies with `auth_ok` or `auth_fail`. |
 | `pair_request` | `code: string`, `deviceName: string` (1–128 chars, not blank), `platform: string` (1–32 chars), `secret: string` (base64 of exactly 32 bytes) | Send this first after a remote `hello`. The host consumes the code before it validates the request details. The pairing WebSocket closes after `pair_result`. Reconnect to authenticate. |
-| `list` | — | The host replies with `sessions`. |
+| `list` | — | The host replies with one or more `sessions` messages. |
+| `theme_get` | — | Any authenticated client can request `theme`. |
+| `theme_set` | `json: object` | Requires write access, not a terminal lease. Limit: 65,536 UTF-8 bytes for the object as sent, including its braces, whitespace and escapes. After commit the host sends `theme` to all other authenticated clients, without a sender echo or acknowledgment. |
 | `discover` | — | The host replies with `discovered`. |
 | `subscribe` | `sid: uuid`, `from: u64` | Set `from` to the next byte the client needs. Use 0 for replay. The host sends terminal output in binary frames, with `reset` first if needed. |
 | `unsubscribe` | `sid: uuid` | The host stops replay and streaming without a reply. |
-| `input` | `sid: uuid`, `id: uuid`, `data: string` | Only the controller can send input. The limit is 65,536 UTF-8 bytes. The host replies with `ack` or `nack`. It remembers the most recent 4,096 successfully written input IDs per terminal and acknowledges a retained ID without writing the input again. Older IDs can be written again. Send Ctrl+C as `"\u0003"`. |
+| `input` | `sid: uuid`, `id: uuid`, `data: string` | Only the controller can send input. The host replies with `ack` or `nack`. Within the message limit, if decoded `data` exceeds 65,536 UTF-8 bytes, the host returns `nack` with reason `input_too_large`. It remembers the most recent 4,096 successfully written input IDs per terminal and acknowledges a retained ID without writing the input again. Older IDs can be written again. Send Ctrl+C as `"\u0003"`. |
 | `resize` | `sid: uuid`, `cols: integer`, `rows: integer` | Only the controller can resize. Both dimensions must be in the range 1–4096. On success the host broadcasts `session_update`. |
-| `take_control` | `sid: uuid` | The client needs write access. On success the host broadcasts `session_update`. |
+| `take_control` | `sid: uuid`, `id?: uuid` | The client needs write access. On success the host broadcasts `session_update`. With `control_denied`, send a fresh request UUID when buffering input. A refusal returns a scoped `error` to the requester. Older hosts may return only a reason; use a timeout, not unrelated errors, to expire pending input. |
 | `create` | `id: string` (1–128 chars), `cwd: string`, `title?: string` (≤256 chars), `group?: string` (≤128 chars) | The client needs write access. A remote `cwd` must be on the approved list. The host replies with `created` or a correlated `error`. |
+| `create` | `mode: "powershellClaude"`, `id: string`, `title?: string`, `group?: string` | Same limits and write checks. Start Claude in persistent Windows PowerShell in the host user's home directory, which must be approved for remote callers. Omit `cwd`, `resume` and `claudeSessionId`. Combining them with this mode or setting the mode on `resume` yields a correlated `invalid_request`. |
 | `resume` | `id: string` (1–128 chars), `claudeSessionId: uuid`, `cwd: string`, `title?: string`, `group?: string` | The client needs write access. The host refuses to resume a live ID. A remote `cwd` must be approved and match the conversation `cwd`. The host replies with `created` or a correlated `error`. |
 | `rename` | `sid: uuid`, `value: string` (1–256 chars, not blank) | The client needs write access. The host broadcasts `session_update`. |
 | `pin` | `sid: uuid`, `value: boolean` | The client needs write access. The host broadcasts `session_update`. |
@@ -69,15 +82,17 @@ If a request changes state and lists no success reply, its broadcast or error ca
 
 | `t` | Fields | Meaning |
 |---|---|---|
-| `hello` | `nonce: string`, `hostName: string`, `version: string` | Only remote clients receive this message. The host encodes 32 random bytes as 64 hex characters. Use that nonce string verbatim. |
-| `auth_ok` | `deviceId: string`, `connectionId: uuid`, `readOnly: boolean`, `approvedDirs?: string[]` | `deviceId` is `local` or the paired device UUID. `connectionId` is unique to the WebSocket and changes on reconnect. Only remote authentication includes `approvedDirs`, which can be empty. An `auth_ok` after login updates the device's permission and keeps the same `connectionId`. |
+| `hello` | `nonce: string`, `hostName: string`, `version: string`, `capabilities: string[]` | Only remote clients receive this message. The host encodes 32 random bytes as 64 hex characters. Use that nonce string verbatim. |
+| `auth_ok` | `deviceId: string`, `connectionId: uuid`, `readOnly: boolean`, `approvedDirs?: string[]`, `capabilities: string[]` | `deviceId` is `local` or the paired device UUID. `connectionId` is unique to the WebSocket and changes on reconnect. Only remote authentication includes `approvedDirs`, which can be empty. An `auth_ok` after login updates the device's permission and keeps the same `connectionId`. |
 | `auth_fail` | — | Authentication failed. The socket closes. |
-| `sessions` | `items: SessionItem[]` | The host sends this in reply to `list`. |
+| `sessions` | `items: SessionItem[]`, `more?: true` | Initial snapshot or `list` reply. `more` appears only on nonfinal pages for clients requesting `snapshot_pages`. |
+| `host_status` | `claudeAccount: {state: "loggedIn" \| "loggedOut" \| "unknown", method: "account" \| "apiKey" \| null}` | Initial state after the snapshot, then only on changes. Describes the host CLI, not this device's authorization. |
+| `theme` | `json: object \| null` | Shared, last committed theme; explicit `null` if none stored. Sent on `theme_get` and changes from other clients. |
 | `session_update` | `item: SessionItem` | Add or replace the full session item, including control or status changes. The update can arrive before the corresponding `created`. |
 | `session_removed` | `sid: uuid` | Remove the session. Its subscription ends too. |
 | `discovered` | `live: LiveSession[]`, `resumable: ResumableSession[]` | The host lists the external processes and stored conversations it found. |
 | `created` | `id: string`, `sid: uuid` | Match this reply to the `create` or `resume` request. |
-| `reset` | `sid: uuid`, `from: u64` | Clear that terminal and set the next expected offset to `from` before reading the replay. A stale or invalid offset or a slow reader can cause a reset. |
+| `reset` | `sid: uuid`, `from: u64` | Clear that terminal and set the next expected offset to `from` before reading the replay. A stale or invalid offset or a slow reader can cause a reset. A positive `from` means earlier bytes are no longer retained. A reset to zero starts a complete replay. |
 | `ack` | `id: uuid` | The host accepted the input now or on an earlier request with that ID. |
 | `nack` | `id: uuid`, `reason: string` | The host did not accept the input. |
 | `pair_offer` | `uri: string`, `expiresAt: timestamp` | The URI is `derminal://pair?h=<IPv4>&p=47821&fp=<lowercase SHA-256 hex>&c=<base32 code>&n=<escaped hostname>`. The code has 128 bits and expires after five minutes. |
@@ -88,18 +103,42 @@ If a request changes state and lists no success reply, its broadcast or error ca
 | `settings` | `approvedDirs: string[]`, `scrollbackBytes?: integer`, `startup?: boolean`, `remoteAddress?: string` | The local snapshot always includes `scrollbackBytes` and `startup`. The host includes the bound Tailnet IPv4 address in `remoteAddress` and omits it when unavailable. It sends a local snapshot when the listener changes. Remote updates contain only `approvedDirs`. |
 | `audit` | `items: AuditItem[]` | Only local clients receive audit items, newest first. |
 | `pong` | `ts: any JSON value` | The host echoes `ping.ts`. |
-| `error` | `reason: string`, `id?: string` | The host rejected the request. If present, `id` is a valid `create` or `resume` correlation ID. |
+| `error` | `reason: string`, `id?: string`, `code?: string`, `sid?: uuid` | The host rejected the request. `create` and `resume` errors echo a valid correlation ID. For a denied takeover, `code` is `control_denied`, `sid` is the affected session, and `id` echoes the request UUID if valid. Discard pending input only for a matching denial, never for an unrelated error. |
 | `revoked` | — | The host removed the paired device. The socket closes. |
 
 ### Item shapes
 
-- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `reason?: string`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `controllerConnectionId?: uuid`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Compare `controllerConnectionId` with your `auth_ok.connectionId` to tell which socket holds control. Both controller fields are omitted when unowned. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
+- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid | null`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed" | "powershell"`, `activity: "claude" | "powershell" | "unknown"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `reason?: string`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `controllerConnectionId?: uuid`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Compare `controllerConnectionId` with your `auth_ok.connectionId` to tell which socket holds control. Both controller fields are omitted when unowned. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
 - **LiveSession:** `pid: integer`, `sessionId: uuid`, `cwd: string`, `name?: string`, `status?: string`, `updatedAt?: timestamp`, `kind?: string`. Claude's process registry supplies `status` and `kind`. Neither field uses a DERMINAL enum. Clients cannot attach to these sessions.
 - **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string`, `mtime: timestamp`. The prompt previews the first user prompt in up to 512 characters.
 - **DeviceItem:** `deviceId: uuid`, `deviceName: string`, `platform: string`, `readOnly: boolean`, `createdAt: timestamp`, `lastSeenAt?: timestamp`. The host never sends the device secret.
 - **AuditItem:** `id: i64`, `at: timestamp`, `event: string`, `deviceId?: string`, `sid?: uuid`, `ip?: string`. The event values are: `pair_offer`, `pair_approved`, `pair_denied`, `auth_failure`, `connect`, `disconnect`, `revoked`, `read_only_changed`, `control_taken`, `control_released`.
 
 In `sessions.items[]` and `session_update.item`, `reason` is optional host-generated display text when the Claude process fails. It is not a protocol error code or part of the terminal stream. `exitCode` contains the process exit code when known. The host drains the PTY before reporting its final offset, but binary frames can arrive after the status update. The terminal output remains available for replay until the session is removed or the host restarts.
+
+`kind` describes how the host launched a terminal; `activity` describes what is running now, independent of `status`. A `powershell` terminal has `claudeSessionId: null`. It can change from `unknown` to `claude` to `powershell` without ending. Unavailable activity is `unknown`.
+
+`claudeAccount` can start as `unknown` while the host probes `claude auth status --help` once. Supported CLI status checks prefer JSON. Both commands have a five-second timeout. Results are cached for 10 seconds, with an early refresh when a PowerShell terminal returns from Claude. If unavailable, a nonempty `ANTHROPIC_API_KEY` indicates `loggedIn`/`apiKey`; otherwise the fallback is `unknown`/`null`. No account identifier, credential or command output is included.
+
+### Examples
+
+A paged client combines the following two `sessions` messages before applying changes. The example shows one item per page for readability.
+
+```jsonl
+{"t":"sessions","items":[{"sid":"00112233-4455-6677-8899-aabbccddeeff","claudeSessionId":null,"title":"Shell","cwd":"C:\\Users\\Example","group":"","pinned":false,"kind":"powershell","status":"running","startedAt":"2026-12-16T12:00:00Z","lastActivityAt":"2026-12-16T12:00:00Z","cols":120,"rows":30,"offset":0,"activity":"claude"}],"more":true}
+{"t":"sessions","items":[{"sid":"11112233-4455-6677-8899-aabbccddeeff","claudeSessionId":null,"title":"Prompt","cwd":"C:\\Users\\Example","group":"","pinned":false,"kind":"powershell","status":"running","startedAt":"2026-12-16T11:00:00Z","lastActivityAt":"2026-12-16T11:00:00Z","cols":120,"rows":30,"offset":5,"activity":"powershell"}]}
+{"t":"host_status","claudeAccount":{"state":"loggedIn","method":"account"}}
+```
+
+A launch request, an initial theme read and a write. Only the other authenticated sockets receive the final message.
+
+```jsonl
+{"t":"create","id":"shell-1","mode":"powershellClaude","title":"Shell"}
+{"t":"theme_get"}
+{"t":"theme","json":null}
+{"t":"theme_set","json":{"accent":"#225588"}}
+{"t":"theme","json":{"accent":"#225588"}}
+```
 
 ### Reasons
 
@@ -110,6 +149,7 @@ In `sessions.items[]` and `session_update.item`, `reason` is optional host-gener
 | Session | `unknown_session`, `invalid_cwd`, `cwd_not_approved`, `claude_not_found`, `hook_not_found`, `claude_launch_failed`, `cmd_requires_local_cwd`, `session_live`, `unknown_resume_cwd`, `resume_cwd_mismatch`, `not_running`, `not_controller`, `resize_failed`, `invalid_value`, `active` |
 | Pairing / device | `tailnet_unavailable`, `invalid_pair_decision`, `unknown_device` |
 | Settings | `invalid_approved_dirs`, `invalid_approved_dir`, `invalid_scrollback`, `invalid_startup` |
+| Theme | `invalid_request` (missing, non-object or invalid Unicode), `theme_too_large`, `read_only` |
 
 ## Binary terminal output
 

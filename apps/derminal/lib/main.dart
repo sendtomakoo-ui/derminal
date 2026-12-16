@@ -29,12 +29,23 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   late final AppState _app;
   int _lastAlert = 0;
+  ThemeSpec? _activeTheme;
+  late ThemeData _theme;
+
+  ThemeData get _appTheme {
+    if (_activeTheme != _app.themeSpec) {
+      _activeTheme = _app.themeSpec;
+      _theme = derminalTheme(spec: _activeTheme, desktop: _app.desktop);
+    }
+    return _theme;
+  }
 
   @override
   void initState() {
     super.initState();
     _app = ref.read(appProvider)..addListener(_showAlert);
     WidgetsBinding.instance.addObserver(this);
+    _app.setServiceLifecycle(WidgetsBinding.instance.lifecycleState);
   }
 
   void _showAlert() {
@@ -52,6 +63,7 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _app.setServiceLifecycle(state);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
       _app.onBackground();
@@ -66,7 +78,8 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
       debugShowCheckedModeBanner: false,
       title: 'DERMINAL',
       scaffoldMessengerKey: _messenger,
-      theme: derminalTheme(dark: _app.dark, desktop: _app.desktop),
+      theme: _appTheme,
+      themeAnimationDuration: Duration.zero,
       builder: (context, navigator) => Stack(
         fit: StackFit.expand,
         children: [

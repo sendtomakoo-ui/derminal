@@ -18,7 +18,10 @@ class MobileWorkspace extends StatefulWidget {
 }
 
 class _MobileWorkspaceState extends State<MobileWorkspace> {
-  bool _search = false;
+  String? _searchSid;
+  final _filter = TextEditingController();
+  bool? _live;
+  SessionActivity? _activity;
   AppState get app => widget.app;
 
   Future<void> _scan() async {
@@ -31,7 +34,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
   }
 
   void _list() {
-    if (_search) setState(() => _search = false);
+    if (_searchSid != null) setState(() => _searchSid = null);
     app.goToSessions();
   }
 
@@ -91,6 +94,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
     final session = app.current;
     final handle = app.currentTerminal;
     if (app.mobileTerminal && session != null && handle != null) {
+      final search = _searchSid == session.sid;
       final editingLandscape =
           MediaQuery.orientationOf(context) == Orientation.landscape &&
           MediaQuery.viewInsetsOf(context).bottom > 0;
@@ -103,14 +107,27 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
           appBar: editingLandscape
               ? null
               : _top(
-                  title: Text(session.title, overflow: TextOverflow.ellipsis),
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        session.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      SessionBadge(app: app, session: session),
+                    ],
+                  ),
                   leading: BackButton(onPressed: _list),
                   actions: [
                     ToolButton(
                       'Find in terminal',
                       Icons.search,
-                      () => setState(() => _search = !_search),
-                      selected: _search,
+                      () => setState(
+                        () => _searchSid = search ? null : session.sid,
+                      ),
+                      selected: search,
                     ),
                     ToolButton(
                       'Session details',
@@ -164,8 +181,9 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                     session: session,
                     handle: handle,
                     mobile: true,
-                    search: _search,
-                    closeSearch: () => setState(() => _search = false),
+                    search: search,
+                    openSearch: () => setState(() => _searchSid = session.sid),
+                    closeSearch: () => setState(() => _searchSid = null),
                   ),
                 ),
               ],
@@ -212,6 +230,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                 ),
               ),
             const Divider(),
+            if (app.sessions.isNotEmpty) _filters(context),
             Expanded(
               child: app.sessions.isEmpty
                   ? EmptyWorkspace(
@@ -225,12 +244,78 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                           : 'Sessions appear when this device connects to the host.',
                       icon: Icons.terminal,
                     )
-                  : SessionList(app: app),
+                  : SessionList(
+                      app: app,
+                      filter: _filter.text,
+                      live: _live,
+                      activity: app.hostSupports('session_activity')
+                          ? _activity
+                          : null,
+                    ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _filters(BuildContext context) {
+    final gap = DerminalTheme.of(context).layout.spacing;
+    Widget chip(String label, bool selected, ValueChanged<bool> change) =>
+        Padding(
+          padding: EdgeInsets.only(right: gap / 2),
+          child: FilterChip(
+            label: Text(label),
+            tooltip: 'Filter by $label',
+            selected: selected,
+            onSelected: (value) => setState(() => change(value)),
+          ),
+        );
+    return Padding(
+      padding: EdgeInsets.fromLTRB(gap, gap, gap, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          FilterField(
+            label: 'Search sessions',
+            hint: 'Title, folder or group',
+            controller: _filter,
+            onChanged: () => setState(() {}),
+          ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final live in [true, false])
+                  chip(
+                    live ? 'Running' : 'Exited',
+                    _live == live,
+                    (on) => _live = on ? live : null,
+                  ),
+                if (app.hostSupports('session_activity'))
+                  for (final activity in [
+                    SessionActivity.claude,
+                    SessionActivity.powershell,
+                  ])
+                    chip(
+                      activity == SessionActivity.claude
+                          ? 'Claude'
+                          : 'PowerShell',
+                      _activity == activity,
+                      (on) => _activity = on ? activity : null,
+                    ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _filter.dispose();
+    super.dispose();
   }
 
   Widget _connection(BuildContext context) {
@@ -240,7 +325,10 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
     return Material(
       color: c.deck,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(15, 6, 7, 6),
+        padding: EdgeInsets.symmetric(
+          horizontal: c.layout.spacing,
+          vertical: c.layout.spacing / 2,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -268,6 +356,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                   ),
               ],
             ),
+            if (app.hostSupports('claude_account')) ClaudeAccountReadout(app),
             if (!app.online && app.statusDetail != null)
               Text(
                 app.statusDetail!,
@@ -396,10 +485,12 @@ class _ScannerState extends State<_Scanner> {
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         border: Border.all(
-                          color: DerminalColors.night.signal,
+                          color: DerminalTheme.of(context).signal,
                           width: 2,
                         ),
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(
+                          DerminalTheme.of(context).radius,
+                        ),
                       ),
                       child: SizedBox.square(dimension: extent),
                     ),

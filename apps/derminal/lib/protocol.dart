@@ -33,6 +33,16 @@ String _formatUuid(List<int> bytes) {
       '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
+final _uuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+String? uuid(Object? value) {
+  final id = text(value)?.toLowerCase();
+  if (id == null || id == '00000000-0000-0000-0000-000000000000') return null;
+  return _uuidPattern.hasMatch(id) ? id : null;
+}
+
 final _secureRandom = Random.secure();
 
 Uint8List randomBytes(int count) => Uint8List.fromList(
@@ -112,6 +122,8 @@ class InputTracker {
 
   void sent(String id, String sid) => _outstanding[id] = sid;
   String? answered(String id) => _outstanding.remove(id);
+  void forget(String sid) =>
+      _outstanding.removeWhere((_, value) => value == sid);
 
   List<String> disconnect() {
     final sessions = _outstanding.values.toList(growable: false);
@@ -198,6 +210,36 @@ class PairOffer {
   final String hostName;
 }
 
+const clientCapabilities = ['snapshot_pages'];
+
+enum SessionKind { managed, resumed, powershell }
+
+enum SessionActivity { claude, powershell, unknown }
+
+enum ClaudeAccountState { loggedIn, loggedOut, unknown }
+
+enum ClaudeAccountMethod { account, apiKey }
+
+class ClaudeAccount {
+  const ClaudeAccount([this.state = ClaudeAccountState.unknown, this.method]);
+
+  factory ClaudeAccount.parse(Object? value) {
+    final data = jsonObject(value);
+    final state =
+        ClaudeAccountState.values.asNameMap()[data?['state']] ??
+        ClaudeAccountState.unknown;
+    return ClaudeAccount(
+      state,
+      state == ClaudeAccountState.loggedIn
+          ? ClaudeAccountMethod.values.asNameMap()[data?['method']]
+          : null,
+    );
+  }
+
+  final ClaudeAccountState state;
+  final ClaudeAccountMethod? method;
+}
+
 enum SessionStatus {
   starting,
   running,
@@ -235,7 +277,14 @@ class Session {
     : sid =
           text(data['sid'])?.toLowerCase() ??
           (throw const FormatException('Session id missing.')),
-      claudeSessionId = text(data['claudeSessionId']),
+      kind =
+          SessionKind.values.asNameMap()[data['kind']] ?? SessionKind.managed,
+      activity =
+          SessionActivity.values.asNameMap()[data['activity']] ??
+          SessionActivity.unknown,
+      claudeSessionId = data['kind'] == 'powershell'
+          ? null
+          : text(data['claudeSessionId']),
       cwd = text(data['cwd']),
       title = text(data['title']) ?? folderName(text(data['cwd'])),
       group = text(data['group']),
@@ -246,6 +295,8 @@ class Session {
       model = text(data['model']),
       usage = jsonObject(data['usage']),
       controller = text(data['controller']),
+      controllerConnectionId = text(data['controllerConnectionId'])
+          ?.toLowerCase(),
       cols = number(data['cols']),
       rows = number(data['rows']),
       exitCode = data['exitCode'] is int ? data['exitCode'] as int : null,
@@ -253,6 +304,8 @@ class Session {
       offset = number(data['offset']);
 
   final String sid;
+  final SessionKind kind;
+  final SessionActivity activity;
   final String? claudeSessionId;
   final String? cwd;
   final String title;
@@ -264,6 +317,7 @@ class Session {
   final String? model;
   final Json? usage;
   final String? controller;
+  final String? controllerConnectionId;
   final int? cols;
   final int? rows;
   final int? exitCode;

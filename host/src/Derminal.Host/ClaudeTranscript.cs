@@ -52,15 +52,18 @@ internal sealed class TranscriptStats
                 return;
             }
 
-            Model = message.Text("model");
+            Model = message.Text("model") ?? Model;
             var usage = message.Field("usage");
-            if (usage.ValueKind != JsonValueKind.Object)
+            var input = ReadCount(usage, "input_tokens");
+            var output = ReadCount(usage, "output_tokens");
+            var cacheRead = ReadCount(usage, "cache_read_input_tokens");
+            var cacheCreate = ReadCount(usage, "cache_creation_input_tokens");
+            if (input is null && output is null && cacheRead is null && cacheCreate is null)
             {
                 return;
             }
 
-            var item = new TokenUsage(ReadCount(usage, "input_tokens"), ReadCount(usage, "output_tokens"),
-                ReadCount(usage, "cache_read_input_tokens"), ReadCount(usage, "cache_creation_input_tokens"));
+            var item = new TokenUsage(input ?? 0, output ?? 0, cacheRead ?? 0, cacheCreate ?? 0);
             var totals = Usage ?? new TokenUsage(0, 0, 0, 0);
             // Count only the latest usage for each message ID.
             if (message.Text("id") is { Length: > 0 } id)
@@ -81,10 +84,10 @@ internal sealed class TranscriptStats
         }
     }
 
-    private static long ReadCount(JsonElement usage, string name)
+    private static long? ReadCount(JsonElement usage, string name)
     {
         var count = usage.Field(name);
-        return count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int result) ? Math.Max(0, result) : 0;
+        return count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out int result) ? Math.Max(0, result) : null;
     }
 }
 
@@ -95,7 +98,7 @@ internal sealed class TranscriptFile(string path)
 
     public string Path { get; } = path;
 
-    public (string? Model, TokenUsage? Usage) Refresh()
+    public (string? Model, TokenUsage? Usage) Refresh(bool includeFinalLine = false)
     {
         try
         {
@@ -110,7 +113,7 @@ internal sealed class TranscriptFile(string path)
             {
                 _stats.AddLine(line.Span);
                 return true;
-            });
+            }, includeFinalLine);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -129,7 +132,7 @@ internal sealed class JsonLines(int lineLimit)
 
     public static FileStream Open(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
-    public void Read(Stream stream, int maximumBytes, Func<ReadOnlyMemory<byte>, bool> visit)
+    public void Read(Stream stream, int maximumBytes, Func<ReadOnlyMemory<byte>, bool> visit, bool includeFinalLine = false)
     {
         stream.Position = Position;
         byte[] chunk = new byte[8192];
@@ -167,6 +170,13 @@ internal sealed class JsonLines(int lineLimit)
                     return;
                 }
             }
+        }
+
+        // Only discovery snapshots and exited sessions can consume a row without a trailing newline.
+        if (includeFinalLine && !_skip && _line.WrittenCount > 0 && Position == stream.Length)
+        {
+            visit(_line.WrittenMemory);
+            _line.Clear();
         }
     }
 }

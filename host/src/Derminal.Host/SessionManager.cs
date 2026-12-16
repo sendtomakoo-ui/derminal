@@ -23,7 +23,7 @@ internal sealed class SessionManager
         _store = store;
         _log = log;
         _terminalCommand = terminalCommand;
-        _discovery = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"));
+        _discovery = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude"), log);
         _items = store.Sessions().ToDictionary(static item => item.Sid);
         foreach (var item in _items.Values.ToArray())
         {
@@ -54,11 +54,40 @@ internal sealed class SessionManager
         }
     }
 
+    // Callbacks only enqueue frames. Keep the enqueue, not just the copy, ordered with Save and Remove.
+    public void SendSnapshot(Action<SessionItem[]> enqueue)
+    {
+        lock (_gate)
+        {
+            enqueue(List());
+        }
+    }
+
+    public IDisposable Subscribe(Action<SessionItem[]> snapshot, Action<SessionItem> changed, Action<Guid> removed)
+    {
+        lock (_gate)
+        {
+            snapshot(List());
+            Changed += changed;
+            Removed += removed;
+            return new Subscription(this, changed, removed);
+        }
+    }
+
     public (LiveSession[] Live, ResumableSession[] Resumable) Discover()
     {
-        var managed = List().Where(static item => HookStatus.IsLive(item.Status)).Select(static item => item.ClaudeSessionId).ToHashSet();
-        var live = _discovery.Live().Where(item => !managed.Contains(item.SessionId)).ToArray();
-        return (live, _discovery.Resumable());
+        Guid[] managed;
+        ConPty[] shells;
+        lock (_gate)
+        {
+            managed = _items.Values.Where(static item => HookStatus.IsLive(item.Status))
+                .Select(static item => item.ClaudeSessionId).OfType<Guid>().ToArray();
+            shells = _terminals.Where(pair => _items[pair.Key].Kind == "powershell" && !pair.Value.Pty.Exited.IsCompleted)
+                .Select(static pair => pair.Value.Pty).ToArray();
+        }
+
+        // Check job membership now, even if discovery races the monitor's first poll or a relaunch.
+        return _discovery.Discover(managed, process => shells.Any(shell => shell.Contains(process)));
     }
 
     public bool TryGetRing(Guid sid, out ByteRing? ring)
@@ -70,7 +99,13 @@ internal sealed class SessionManager
         }
     }
 
-    public (Guid Sid, string? Error) Create(ClientIdentity client, string cwd, Guid? resume, string? title, string? group)
+    public (Guid Sid, string? Error) Create(ClientIdentity client, string cwd, Guid? resume, string? title, string? group) =>
+        Create(client, cwd, resume, title, group, powerShell: false);
+
+    public (Guid Sid, string? Error) CreatePowerShellClaude(ClientIdentity client, string? title, string? group) =>
+        Create(client, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), null, title, group, powerShell: true);
+
+    private (Guid Sid, string? Error) Create(ClientIdentity client, string cwd, Guid? resume, string? title, string? group, bool powerShell)
     {
         if (!client.CanWrite)
         {
@@ -83,13 +118,19 @@ internal sealed class SessionManager
             return (default, "invalid_cwd");
         }
 
-        string? executable = _terminalCommand?.Executable ?? ClaudeCommand.Find();
+        var command = _terminalCommand;
+        if (powerShell)
+        {
+            command ??= ClaudeCommand.PowerShellArguments(ClaudeCommand.Find());
+        }
+
+        string? executable = command?.Executable ?? ClaudeCommand.Find();
         if (executable is null)
         {
             return (default, "claude_not_found");
         }
 
-        if (_terminalCommand is null && !File.Exists(_hookExe))
+        if (command is null && !File.Exists(_hookExe))
         {
             return (default, "hook_not_found");
         }
@@ -138,21 +179,22 @@ internal sealed class SessionManager
             }
 
             Guid sid = Guid.NewGuid();
-            Guid claudeId = resume ?? Guid.NewGuid();
+            Guid? claudeId = powerShell ? null : resume ?? Guid.NewGuid();
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
+            string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
             var item = new SessionItem(sid, claudeId, title ?? previous?.Title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
-                directory, group ?? previous?.Group ?? string.Empty, previous?.Pinned ?? false, resume is null ? "managed" : "resumed",
-                "starting", now, now, null, null, null, client.DeviceId, previous?.Cols ?? 120, previous?.Rows ?? 30, 0);
-            var terminal = new Terminal(settings.ScrollbackBytes);
+                directory, group ?? previous?.Group ?? string.Empty, previous?.Pinned ?? false, kind,
+                powerShell ? "running" : "starting", now, now, null, null, null, client.DeviceId, previous?.Cols ?? 120, previous?.Rows ?? 30, 0);
+            var terminal = new Terminal(settings.ScrollbackBytes, powerShell);
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
 
             try
             {
-                var command = _terminalCommand ?? ClaudeCommand.Arguments(executable, claudeId, resume is not null, HostFiles.HooksFile);
+                var launch = command ?? ClaudeCommand.Arguments(executable, claudeId!.Value, resume is not null, HostFiles.HooksFile);
+                string environment = powerShell ? ClaudeCommand.EnvironmentBlock() : ClaudeCommand.EnvironmentBlock(sid, _hookPort, terminal.HookToken);
                 _store.Save(item);
-                terminal.Pty = ConPty.Start(command.Executable, command.CommandLine, directory,
-                    ClaudeCommand.EnvironmentBlock(sid, _hookPort, terminal.HookToken), (short)item.Cols, (short)item.Rows,
+                terminal.Pty = ConPty.Start(launch.Executable, launch.CommandLine, directory, environment, (short)item.Cols, (short)item.Rows,
                     (bytes, length) =>
                     {
                         terminal.Output.Append(bytes.AsSpan(0, length));
@@ -176,7 +218,7 @@ internal sealed class SessionManager
                 Remove(previous.Sid);
             }
 
-            terminal.Watch = ObserveExitAsync(sid, terminal);
+            terminal.Watch = ObserveExitAsync(sid, terminal, powerShell);
             return (sid, null);
         }
     }
@@ -185,7 +227,8 @@ internal sealed class SessionManager
     {
         lock (_gate)
         {
-            return _terminals.TryGetValue(sid, out var terminal) && HostAuth.VerifyToken(terminal.HookToken, token);
+            return !_stopping && _terminals.TryGetValue(sid, out var terminal) && terminal.HookToken.Length != 0 &&
+                HostAuth.VerifyToken(terminal.HookToken, token);
         }
     }
 
@@ -194,7 +237,7 @@ internal sealed class SessionManager
         lock (_gate)
         {
             if (!_terminals.TryGetValue(sid, out var terminal) || !_items.TryGetValue(sid, out var item) ||
-                !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
+                item.ClaudeSessionId is null || !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
                 !payload.Uuid("session_id", out Guid claudeId) || (@event != "SessionStart" && claudeId != item.ClaudeSessionId))
             {
                 return;
@@ -408,6 +451,11 @@ internal sealed class SessionManager
         {
             _stopping = true;
             terminals = _terminals.Values.ToArray();
+            foreach (var terminal in terminals)
+            {
+                CryptographicOperations.ZeroMemory(terminal.HookToken);
+            }
+
             foreach (var item in _items.Values.ToArray())
             {
                 if (HookStatus.IsLive(item.Status))
@@ -424,8 +472,23 @@ internal sealed class SessionManager
         })).ConfigureAwait(false);
     }
 
-    private async Task ObserveExitAsync(Guid sid, Terminal terminal)
+    private async Task ObserveExitAsync(Guid sid, Terminal terminal, bool powerShell)
     {
+        if (powerShell)
+        {
+            await ClaudeMonitor.WatchAsync(terminal.Pty, _discovery, _log, activity =>
+            {
+                lock (_gate)
+                {
+                    if (!_stopping && !terminal.Closing && !terminal.Pty.Exited.IsCompleted && _items.TryGetValue(sid, out var item))
+                    {
+                        terminal.Activity = activity;
+                        Changed?.Invoke(WithTerminalState(item));
+                    }
+                }
+            }).ConfigureAwait(false);
+        }
+
         int? code = null;
         try
         {
@@ -450,10 +513,11 @@ internal sealed class SessionManager
                 }
 
                 string status = HookStatus.Exit(code ?? -1, terminal.Closing);
+                string program = powerShell ? "PowerShell" : "Claude Code";
                 string? reason = status != "error" ? null
-                    : code is null ? "The host could not read the Claude Code exit status."
-                    : terminal.Output.Range.End == 0 ? "Claude Code exited without writing terminal output."
-                    : "Claude Code exited unexpectedly. Check the terminal output for details.";
+                    : code is null ? $"The host could not read the {program} exit status."
+                    : terminal.Output.Range.End == 0 ? $"{program} exited without writing terminal output."
+                    : $"{program} exited unexpectedly. Check the terminal output for details.";
                 Save(item with
                 {
                     Status = status,
@@ -467,7 +531,7 @@ internal sealed class SessionManager
 
         if (terminal.Transcript is { } transcript)
         {
-            Refresh(sid, transcript);
+            Refresh(sid, transcript, includeFinalLine: true);
         }
     }
 
@@ -483,11 +547,11 @@ internal sealed class SessionManager
         }
     }
 
-    private void Refresh(Guid sid, TranscriptFile transcript)
+    private void Refresh(Guid sid, TranscriptFile transcript, bool includeFinalLine = false)
     {
         lock (transcript)
         {
-            var (model, usage) = transcript.Refresh();
+            var (model, usage) = transcript.Refresh(includeFinalLine);
             lock (_gate)
             {
                 if (_items.TryGetValue(sid, out var item) && _terminals.TryGetValue(sid, out var terminal) &&
@@ -500,7 +564,12 @@ internal sealed class SessionManager
     }
 
     private SessionItem WithTerminalState(SessionItem item) => _terminals.TryGetValue(item.Sid, out var terminal)
-        ? item with { Offset = terminal.Output.Range.End, ControllerConnectionId = item.Controller is null ? null : terminal.Control.Owner }
+        ? item with
+        {
+            Offset = terminal.Output.Range.End,
+            ControllerConnectionId = item.Controller is null ? null : terminal.Control.Owner,
+            Activity = HookStatus.IsLive(item.Status) ? terminal.Activity : null,
+        }
         : item;
 
     private void Save(SessionItem item)
@@ -524,13 +593,32 @@ internal sealed class SessionManager
         }
     }
 
-    private sealed class Terminal(int capacity)
+    private sealed class Subscription(SessionManager owner, Action<SessionItem> changed, Action<Guid> removed) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                if (!_disposed)
+                {
+                    owner.Changed -= changed;
+                    owner.Removed -= removed;
+                    _disposed = true;
+                }
+            }
+        }
+    }
+
+    private sealed class Terminal(int capacity, bool powerShell)
     {
         public ConPty Pty { get; set; } = null!;
         public Task Watch { get; set; } = Task.CompletedTask;
         public ByteRing Output { get; } = new(capacity);
         public ControlLease Control { get; } = new();
-        public byte[] HookToken { get; } = HostAuth.NewToken();
+        public byte[] HookToken { get; } = powerShell ? [] : HostAuth.NewToken();
+        public string Activity { get; set; } = powerShell ? "unknown" : "claude";
         public TranscriptFile? Transcript { get; set; }
         public bool Closing { get; set; }
     }

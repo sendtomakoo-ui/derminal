@@ -28,7 +28,7 @@ class PairedHost {
     final endpoint = Uri.tryParse(text(entry?['endpoint']) ?? '');
     final fingerprint = text(entry?['fingerprint']);
     final name = text(entry?['hostName']);
-    final id = text(entry?['deviceId']);
+    final id = uuid(entry?['deviceId']);
     final secret = base64Decode(text(entry?['secret']) ?? '');
     if (endpoint == null ||
         endpoint.scheme != 'wss' ||
@@ -71,7 +71,7 @@ class PairedHost {
 }
 
 class HostLink {
-  HostLink._(this._socket, this._client)
+  HostLink._(this._socket, this._client, this._local)
     : events = StreamIterator<Object>(_socket.cast<Object>());
 
   static Future<HostLink> open(Uri endpoint, {String? fingerprint}) async {
@@ -112,7 +112,7 @@ class HostLink {
               })
               .timeout(const Duration(seconds: 8));
       socket.pingInterval = const Duration(seconds: 10);
-      return HostLink._(socket, client);
+      return HostLink._(socket, client, local);
     } catch (_) {
       abandoned = true;
       client.close(force: true);
@@ -122,11 +122,16 @@ class HostLink {
 
   final WebSocket _socket;
   final HttpClient _client;
+  final bool _local;
   final StreamIterator<Object> events;
   bool _closed = false;
 
-  void send(String type, [Json fields = const {}]) =>
-      _socket.add(jsonEncode({'t': type, ...fields}));
+  void send(String type, [Json fields = const {}]) {
+    if (_closed || _socket.readyState != WebSocket.open) {
+      throw const HostFailure('The host connection ended.');
+    }
+    _socket.add(jsonEncode({'t': type, ...fields}));
+  }
 
   Future<Json> waitFor(Set<String> types, Duration timeout) async {
     final clock = Stopwatch()..start();
@@ -139,8 +144,10 @@ class HostLink {
       final type = json['t'];
       if (types.contains(type)) return json;
       if (type == 'auth_fail' || type == 'revoked') {
-        throw const HostFailure(
-          'The host denied access. Pair this device again from your PC.',
+        throw HostFailure(
+          _local
+              ? 'The host denied local access. Restart the host and reconnect.'
+              : 'The host denied access. Pair this device again from your PC.',
           retryable: false,
         );
       }
@@ -155,8 +162,11 @@ class HostLink {
   Future<Json> authenticate(PairedHost host) async {
     final hello = await waitFor({'hello'}, const Duration(seconds: 8));
     final nonce = text(hello['nonce']);
-    if (nonce == null) throw const HostFailure('The host sent no challenge.');
+    if (nonce == null || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(nonce)) {
+      throw const HostFailure('The host sent an invalid challenge.');
+    }
     send('auth', {
+      'clientCapabilities': clientCapabilities,
       'deviceId': host.deviceId,
       'mac': authMac(host.secret, host.deviceId, nonce),
     });
@@ -177,28 +187,32 @@ class HostLink {
   ) async {
     await waitFor({'hello'}, const Duration(seconds: 8));
     final secret = randomBytes(32);
-    send('pair_request', {
-      'code': offer.code,
-      'deviceName': deviceName,
-      'platform': 'android',
-      'secret': base64Encode(secret),
-    });
-    requested();
-    final frame = await waitFor({'pair_result'}, const Duration(minutes: 5));
-    final id = text(frame['deviceId']);
-    if (frame['ok'] != true || id == null) {
-      secret.fillRange(0, secret.length, 0);
-      throw const HostFailure(
-        'The host did not approve pairing. Get a new code on your PC.',
+    try {
+      send('pair_request', {
+        'code': offer.code,
+        'deviceName': deviceName,
+        'platform': 'android',
+        'secret': base64Encode(secret),
+      });
+      requested();
+      final frame = await waitFor({'pair_result'}, const Duration(minutes: 5));
+      final id = uuid(frame['deviceId']);
+      if (frame['ok'] != true || id == null) {
+        throw const HostFailure(
+          'The host did not approve pairing. Get a new code on your PC.',
+        );
+      }
+      return PairedHost(
+        endpoint: offer.endpoint,
+        fingerprint: offer.fingerprint,
+        hostName: offer.hostName,
+        deviceId: id,
+        secret: secret,
       );
+    } catch (_) {
+      secret.fillRange(0, secret.length, 0);
+      rethrow;
     }
-    return PairedHost(
-      endpoint: offer.endpoint,
-      fingerprint: offer.fingerprint,
-      hostName: offer.hostName,
-      deviceId: id,
-      secret: secret,
-    );
   }
 
   Future<void> close() async {
@@ -249,7 +263,10 @@ class LocalHost {
           Uri(scheme: 'ws', host: '127.0.0.1', port: port, path: '/v1'),
         );
         try {
-          link.send('local_auth', {'token': token});
+          link.send('local_auth', {
+            'token': token,
+            'clientCapabilities': clientCapabilities,
+          });
           final auth = await link.waitFor({
             'auth_ok',
           }, const Duration(seconds: 5));
@@ -263,9 +280,7 @@ class LocalHost {
       } on FileSystemException {
         // At startup the host can replace the file between the check and the read.
       } on FormatException {
-        throw const HostFailure(
-          'DERMINAL could not read the host connection file.',
-        );
+        // Starting the bundled host replaces a corrupt descriptor atomically.
       }
     }
     final now = DateTime.now();

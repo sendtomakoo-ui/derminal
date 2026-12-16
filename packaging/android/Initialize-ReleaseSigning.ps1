@@ -1,3 +1,5 @@
+param([switch] $VerifyOnly)
+
 $ErrorActionPreference = 'Stop'
 
 $signingDir = Join-Path $env:USERPROFILE '.derminal-signing'
@@ -38,13 +40,15 @@ function Protect-SigningPath([string] $Path, [bool] $IsDirectory) {
 
 $hasKeystore = Test-Path -LiteralPath $keystore -PathType Leaf
 $hasProperties = Test-Path -LiteralPath $properties -PathType Leaf
-if ($hasKeystore -ne $hasProperties) {
-    throw 'Signing setup is incomplete. The script left the existing file unchanged. Restore the missing file from backup.'
+if ($hasKeystore -ne $hasProperties -or ($VerifyOnly -and -not $hasKeystore)) {
+    throw 'The original release keystore and key.properties are required. Restore the missing files from backup.'
 }
-if (-not (Test-Path -LiteralPath $signingDir -PathType Container)) {
-    New-Item -ItemType Directory -Path $signingDir | Out-Null
+if (-not $VerifyOnly) {
+    if (-not (Test-Path -LiteralPath $signingDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $signingDir | Out-Null
+    }
+    Protect-SigningPath $signingDir $true
 }
-Protect-SigningPath $signingDir $true
 
 $previousPassword = $env:DERMINAL_SIGNING_STORE_PASSWORD
 try {
@@ -77,9 +81,12 @@ try {
             try { $writer.WriteLine($content) } finally { $writer.Dispose() }
         } finally { $stream.Dispose() }
     }
-    Protect-SigningPath $keystore $false
-    Protect-SigningPath $properties $false
-    $settings = ConvertFrom-StringData -StringData (Get-Content -LiteralPath $properties -Raw)
+    if (-not $VerifyOnly) {
+        Protect-SigningPath $keystore $false
+        Protect-SigningPath $properties $false
+    }
+    try { $settings = ConvertFrom-StringData -StringData (Get-Content -LiteralPath $properties -Raw) }
+    catch { throw 'Cannot read the signing properties. Restore key.properties from backup.' }
     if (-not $settings.storeFile -or -not $settings.storePassword -or -not $settings.keyPassword -or
         $settings.keyAlias -ne 'derminal' -or
         [IO.Path]::GetFullPath($settings.storeFile) -ne [IO.Path]::GetFullPath($keystore)) {

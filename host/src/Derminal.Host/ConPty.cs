@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
@@ -43,6 +44,29 @@ internal sealed class ConPty : IAsyncDisposable
 
     public int Pid { get; }
     public Task<int> Exited { get; }
+
+    public int[] JobProcessIds()
+    {
+        lock (_gate)
+        {
+            return _close is null ? Native.JobProcessIds(_job) : [];
+        }
+    }
+
+    public bool Contains(Process process)
+    {
+        lock (_gate)
+        {
+            if (_close is not null || process.Id == Pid)
+            {
+                return false;
+            }
+
+            // A PID from a job snapshot may have been recycled. Verify the open process handle too.
+            Native.Check(Native.IsProcessInJob(process.SafeHandle, _job, out bool member));
+            return member;
+        }
+    }
 
     public static ConPty Start(string executable, string commandLine, string cwd, string environment,
         short cols, short rows, Action<byte[], int> append)
@@ -284,6 +308,37 @@ internal static partial class Native
         Check(SetInformationJobObject(job, 9, (nint)(&limits), (uint)sizeof(ExtendedLimits)));
     }
 
+    internal static unsafe int[] JobProcessIds(SafeFileHandle job)
+    {
+        // JobObjectBasicProcessIdList: two DWORD counts followed by an array of ULONG_PTRs.
+        for (int capacity = 16; ; capacity *= 2)
+        {
+            byte[] buffer = new byte[8 + capacity * IntPtr.Size];
+            fixed (byte* data = buffer)
+            {
+                if (!QueryInformationJobObject(job, 3, data, buffer.Length, 0))
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error == 234 && capacity < 65536) // ERROR_MORE_DATA
+                    {
+                        continue;
+                    }
+
+                    throw new Win32Exception(error);
+                }
+
+                int count = ((int*)data)[1];
+                int[] ids = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    ids[i] = (int)((nuint*)(data + 8))[i];
+                }
+
+                return ids;
+            }
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct Coord(short x, short y)
     {
@@ -364,6 +419,14 @@ internal static partial class Native
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetInformationJobObject(SafeFileHandle job, int infoClass, nint info, uint size);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool QueryInformationJobObject(SafeFileHandle job, int infoClass, byte* buffer, int size, nint length);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, [MarshalAs(UnmanagedType.Bool)] out bool member);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

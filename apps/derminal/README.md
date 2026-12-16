@@ -1,22 +1,26 @@
 # DERMINAL client
 
-The Windows app connects to the per-user DERMINAL host. The installation directory contains `derminal.exe` and `host/derminal-host.exe`. A Flutter build from source can also start the host from the repository's Release publish directory. Closing the app window leaves the host running. To end live terminals, choose **Stop host and sessions** from the system tray.
+The Windows and Android layouts share one Flutter client. See [installation and upgrades](../../releases/INSTALL.md), [phone pairing](../../releases/REMOTE-ACCESS.md) and the [wire protocol](../../docs/PROTOCOL.md).
 
-Connect the Android phone to the same Tailscale network as the PC. On Windows, open **Pair a phone**. Scan the QR code in the Android app, then approve the phone on the PC. The phone remembers the host. Set the phone's read-only access on Windows.
+Windows connects to the running per-user host first. If needed, the client looks for `host/derminal-host.exe` beside `derminal.exe`. A source build can also look in `host/src/Derminal.Host/bin/Release/net10.0-windows/win-x64/publish/` from the repository root. The host needs `derminal-hook.exe` beside it to start sessions. A Flutter build alone does not package either executable.
+
+Closing the window normally hides it in the tray. **Quit app only** leaves the host running. **Stop host** ends live terminals on all devices; save work and finish the sessions first.
 
 ## Local checks
 
-Use Flutter 3.50.3 and the Android SDK that `android/app/build.gradle.kts` specifies. If the SDK is outside the default location, set `ANDROID_HOME` for the build process.
+From `apps/derminal` in PowerShell, use the local Flutter 3.50.3 toolchain:
 
-```sh
+```powershell
+$env:ANDROID_HOME = 'Z:\DEVTOOLS\android-sdk'
+$env:Path = 'Z:\DEVTOOLS\flutter\bin;' + $env:Path
 flutter pub get
-dart format --output=none --set-exit-if-changed .
+dart format --output=none --set-exit-if-changed lib test
 flutter analyze --fatal-infos --fatal-warnings
 flutter test --coverage
-flutter build windows --release
-flutter build apk --release
 ```
 
-To sign a release APK, set `DERMINAL_KEY_PROPERTIES` to the absolute path of an external Java properties file. Set `storeFile` to the absolute keystore path. The file must also contain `storePassword`, `keyAlias`, and `keyPassword`. For developer builds, Gradle uses the debug signing key if the variable is unset or the file is missing. Do not commit signing credentials.
+Use the [release build](../../releases/BUILD.md) for the packaged Windows client and signed APK. Debug builds do not need the release key. Android release builds require the original signing configuration via `DERMINAL_KEY_PROPERTIES`; Gradle does not fall back to debug signing. Never commit signing files.
 
-See [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) for the wire contract. The app includes JetBrains Mono under the [SIL Open Font License](assets/fonts/OFL.txt).
+For Android's optional background connection, see [Stay connected](../../releases/REMOTE-ACCESS.md#stay-connected-on-android). It is separate from session alerts and off by default.
+
+The client includes JetBrains Mono under the [SIL Open Font License](assets/fonts/OFL.txt).
