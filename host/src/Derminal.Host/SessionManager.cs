@@ -302,6 +302,11 @@ internal sealed class SessionManager
                     return;
                 }
 
+                if (claudeId != terminal.ActiveClaudeId)
+                {
+                    terminal.Resuming = false;
+                }
+
                 terminal.ActiveClaudeId = claudeId;
                 if (claudeId != item.ClaudeSessionId)
                 {
@@ -695,7 +700,7 @@ internal sealed class SessionManager
                             return; // SessionEnd already released it; a new conversation may be running.
                         }
 
-                        bool returnedToShell = finished || (!terminal.Resuming && activity == "powershell" && terminal.Activity == "claude");
+                        bool returnedToShell = finished || (activity == "powershell" && terminal.Activity == "claude");
                         terminal.Activity = activity;
                         if (returnedToShell)
                         {

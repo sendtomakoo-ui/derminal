@@ -73,6 +73,87 @@ public sealed class ResumeTests : IAsyncLifetime, IDisposable
         Assert.Empty(_sessions.List());
     }
 
+    private SessionManager Shell(string? cli, string profile)
+    {
+        var launch = ClaudeCommand.PowerShellArguments(cli, resume: _id);
+        launch.CommandLine = launch.CommandLine.Replace("-NoLogo -NoExit -Command \"",
+            "-NoProfile -NoLogo -NoExit -Command \"$env:DERMINAL_HOOK_TOKEN = $null; $env:PATH = $env:SystemRoot + '\\System32'; " + profile,
+            StringComparison.Ordinal);
+        return new SessionManager(_store, new HostLog(_root.FullName), launch, new ClaudeDiscovery(_root.FullName));
+    }
+
+    [Theory]
+    [InlineData("function global:claude { throw 'profile function' }; ")]
+    [InlineData("Set-Alias claude Write-Output; ")]
+    [InlineData("")]
+    [InlineData("missing")]
+    public async Task ReturnWithoutHooksReleasesReservationAndPreservesExitCode(string profile)
+    {
+        string shim = Path.Combine(_root.FullName, "stand-in.cmd");
+        File.WriteAllText(shim, "@exit /b 37\r\n");
+        var sessions = profile == "missing" ? Shell(null, "$env:PSModulePath = ''; ") : Shell(shim, profile);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            while (sessions.Discover().Resumable.Length == 0)
+            {
+                await Task.Delay(25, timeout.Token);
+            }
+
+            Assert.Equal("running", Assert.Single(sessions.List()).Status);
+            if (profile != "missing")
+            {
+                Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), "Set-Content result $LASTEXITCODE\r"u8.ToArray()));
+                string result = Path.Combine(_root.FullName, "result");
+                while (!File.Exists(result) || new FileInfo(result).Length == 0) await Task.Delay(25, timeout.Token);
+                Assert.Equal("37", File.ReadAllText(result).Trim());
+            }
+
+            Assert.Null(sessions.Create(_phone, _root.FullName, _id, null, null).Error);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task LaterConversationIsNotReleasedByTheInitialReturn()
+    {
+        const string hold = "$env:PSModulePath = ''; while (!(Test-Path $env:DERMINAL_SID)) { Start-Sleep -Milliseconds 25 }; ";
+        var sessions = Shell(null, hold);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            async Task Finish(Guid terminal)
+            {
+                File.WriteAllText(Path.Combine(_root.FullName, terminal.ToString("D")), "");
+                while (EventWaitHandle.TryOpenExisting($@"Local\DERMINAL-{terminal:N}", out var handle))
+                {
+                    handle.Dispose();
+                    await Task.Delay(25, timeout.Token);
+                }
+            }
+
+            var other = sessions.Create(_desktop, _root.FullName, Guid.NewGuid(), null, null, powerShell: true);
+            Assert.Null(other.Error);
+            await Finish(other.Sid);
+            Assert.Equal("session_live", sessions.Create(_phone, _root.FullName, _id, null, null).Error);
+            var next = Guid.NewGuid();
+            sessions.Hook(sid, "SessionStart", JsonSerializer.SerializeToElement(new { session_id = next, source = "resume" }));
+            await Finish(sid);
+            Assert.Equal("session_live", sessions.Create(_desktop, _root.FullName, next, null, null).Error);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task SlowProfileCannotOpenTheSameConversationTwice()
     {
