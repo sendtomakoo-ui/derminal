@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
 import 'desktop.dart';
+import 'middle_scroll.dart';
 import 'mobile.dart';
 import 'theme.dart';
 
@@ -80,16 +81,18 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
       scaffoldMessengerKey: _messenger,
       theme: _appTheme,
       themeAnimationDuration: Duration.zero,
-      builder: (context, navigator) => Stack(
-        fit: StackFit.expand,
-        children: [
-          if (navigator != null)
-            Offstage(
-              offstage: _app.locked,
-              child: ExcludeFocus(excluding: _app.locked, child: navigator),
-            ),
-          if (_app.locked) LockedWorkspace(app: _app),
-        ],
+      builder: (context, navigator) => MiddleScroll(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (navigator != null)
+              Offstage(
+                offstage: _app.locked,
+                child: ExcludeFocus(excluding: _app.locked, child: navigator),
+              ),
+            if (_app.locked) LockedWorkspace(app: _app),
+          ],
+        ),
       ),
       home: _app.desktop
           ? DesktopWorkspace(app: _app)

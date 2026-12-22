@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.3"
 #endif
 #ifndef StagingDir
   #define StagingDir "..\..\releases\staging\package"

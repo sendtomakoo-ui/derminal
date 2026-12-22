@@ -35,6 +35,30 @@ enum LinkStatus {
   stopped,
 }
 
+// xterm 4.0.0 encodes the wheel as 68/69 (Shift+wheel) instead of 64/65.
+// Leave mode selection, non-wheel input and coordinates to xterm.
+class _MouseHandler extends TerminalMouseHandler {
+  const _MouseHandler();
+
+  @override
+  String? call(TerminalMouseEvent event) {
+    final report = defaultMouseHandler(event);
+    if (report == null || !event.button.isWheel) return report;
+    final button = event.button.id & ~4;
+    return switch (event.state.mouseReportMode) {
+      MouseReportMode.sgr => report.replaceFirst(
+        '${event.button.id};',
+        '$button;',
+      ),
+      MouseReportMode.urxvt => report.replaceFirst(
+        '${32 + event.button.id};',
+        '${32 + button};',
+      ),
+      _ => report.replaceRange(3, 4, String.fromCharCode(32 + button)),
+    };
+  }
+}
+
 class TerminalSession {
   TerminalSession(this._output, this._resize, this._maxLines, this._desktop) {
     reset(0);
@@ -65,6 +89,7 @@ class TerminalSession {
     controller.clearSelection();
     terminal = Terminal(
       maxLines: _maxLines,
+      mouseHandler: const _MouseHandler(),
       platform: _desktop
           ? TerminalTargetPlatform.windows
           : TerminalTargetPlatform.android,

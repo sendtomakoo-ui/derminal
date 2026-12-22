@@ -60,6 +60,7 @@ The APK for `com.derminal.app` has version `1.2.1` and version code `5`. It supp
 
 ## Before updating
 
+- From Claude Code outside DERMINAL, use `/reset -DryRun` to preview or `/reset` to restart the same build and resume live Claude conversations; the reset may force-close remaining processes after the timeout.
 - After the 1.2.1 reinstall, both processes ran from `%LOCALAPPDATA%\Programs\DERMINAL`. Check their paths before an upgrade. Do not delete or overwrite a staging folder while either program runs from it.
 - Save your work and finish every live terminal. Closing the window hides the app in the tray. "Quit app only" leaves the host running. Once no sessions are live, choose "Stop host" and confirm. Then choose "Quit app only". Do not force either process to quit.
 - Keep `%LOCALAPPDATA%\DERMINAL` for pairing and session metadata. Restarting the host ends live terminals and clears the output in memory. Resuming a saved conversation starts a new terminal. It does not restore the old process. DERMINAL cannot attach to live external terminals.

@@ -1,7 +1,7 @@
 name: derminal
 description: DERMINAL desktop and mobile terminal workspace.
 publish_to: none
-version: 1.2.1+5
+version: 1.2.3+7
 
 environment:
   sdk: ^3.14.3

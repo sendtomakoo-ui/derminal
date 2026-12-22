@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.3+7 — local build, 2026-12-18
+
+- The mouse wheel and middle-button autoscroll now work in full-screen apps like Claude Code. DERMINAL scrolls local history when available or forwards the scroll to the app.
+- Forwarded wheel events now use codes 64/65 instead of the Shift+wheel codes 68/69.
+
+## 1.2.2+6 — local build, 2026-12-18
+
+- Middle-click to autoscroll on any screen.
+- Run `/reset` from Claude Code outside DERMINAL to restart the app and resume live Claude conversations. Use `/reset -DryRun` to preview.
+
 ## 1.2.1 local builds, 2026-12-16
 
 - Build 5 rewords app messages.
