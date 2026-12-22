@@ -329,16 +329,22 @@ internal sealed class SessionManager
                     string? chosen = ChosenName(stored, found);
                     if (chosen is not null)
                     {
-                        terminal.TitleLocal = stored.Local;
+                        terminal.TitleLocal = stored.Title is not null ? stored.Local : null;
                         item = item with { Title = chosen };
                     }
-                    else if (terminal.TitleLocal is bool local && source is "startup" or "clear")
+                    else if (terminal.TitleLocal is bool local && (source == "clear" || (source == "startup" && item.ClaudeSessionId is null)))
                     {
                         _store.SaveName(claudeId, item.Title, local);
                     }
-                    else if (source == "resume" && terminal.TitleLocal is null && found?.Title is string suggestion)
+                    else
                     {
-                        item = item with { Title = suggestion };
+                        if (source == "resume" && terminal.TitleLocal is null && found?.Title is string suggestion)
+                        {
+                            item = item with { Title = suggestion };
+                        }
+
+                        // A shell can keep its label without granting the next /clear a name to inherit.
+                        terminal.TitleLocal = null;
                     }
                 }
 
@@ -942,7 +948,7 @@ internal sealed class SessionManager
         public ControlLease Control { get; } = new();
         public string? ControllerName { get; set; }
         public string? TemporaryTitle { get; set; }
-        public bool? TitleLocal { get; set; } // null: automatic, true: DERMINAL only, false: shared
+        public bool? TitleLocal { get; set; } // null: no name to carry, true: DERMINAL only, false: shared
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
         public bool Resuming { get; set; }
