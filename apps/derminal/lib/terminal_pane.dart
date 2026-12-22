@@ -68,6 +68,8 @@ class _TerminalPaneState extends State<TerminalPane> {
   );
   final _query = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'Terminal search');
+  // The phone key deck can reparent the viewport mid-composition.
+  final _viewport = GlobalKey();
   final _view = GlobalKey<TerminalViewState>();
   final _ime = GlobalKey<CustomTextEditState>();
   final _pointers = <int, Offset>{};
@@ -87,7 +89,6 @@ class _TerminalPaneState extends State<TerminalPane> {
   bool _openImeOnControl = false;
   bool _imeEnabled = false;
   String? _composing;
-  String? _failedDraft;
   ({int pointer, Offset position, Duration time})? _tap;
   int _hit = -1;
   double? _pinchStart;
@@ -101,6 +102,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   String? _selected;
   String? _connection;
   int? _localPointer;
+  bool _instantNoticeDismissal = false;
 
   AppState get app => widget.app;
   TerminalSession get handle => widget.handle;
@@ -167,7 +169,6 @@ class _TerminalPaneState extends State<TerminalPane> {
     super.didUpdateWidget(oldWidget);
     final terminalChanged = _bound != handle.terminal;
     final sessionChanged = oldWidget.session.sid != session.sid;
-    if (sessionChanged || oldWidget.app != app) _failedDraft = null;
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_checkTarget);
       app.addListener(_checkTarget);
@@ -795,7 +796,7 @@ class _TerminalPaneState extends State<TerminalPane> {
         ? '\x1b[200~$value\x1b[201~'
         : value.replaceAll('\n', '\r');
     // AppState checks the UTF-8 limit on the complete frame, never a chunk.
-    return _sendInput(enter ? '$data\r' : data);
+    return enter ? _sendInput('$data\r', draft: text) : _sendInput(data);
   }
 
   bool _clipboardKey(
@@ -840,8 +841,8 @@ class _TerminalPaneState extends State<TerminalPane> {
     _followInput();
   }
 
-  bool _sendInput(String data) {
-    if (!app.input(session.sid, data)) return false;
+  bool _sendInput(String data, {String? draft}) {
+    if (!app.input(session.sid, data, draft: draft)) return false;
     _followInput();
     return true;
   }
@@ -1079,7 +1080,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     if (!_validTarget) return;
     final epoch = _inputEpoch;
     final target = handle;
-    var text = _failedDraft ?? '';
+    var text = app.composeDraft(session.sid);
     String? error;
 
     String? send() {
@@ -1115,7 +1116,9 @@ class _TerminalPaneState extends State<TerminalPane> {
                   initialValue: text,
                   onChanged: (value) {
                     text = value;
-                    if (mounted && handle == target) _failedDraft = value;
+                    if (mounted && handle == target) {
+                      app.setComposeDraft(session.sid, value);
+                    }
                   },
                   keyboardType: TextInputType.multiline,
                   autofocus: true,
@@ -1133,9 +1136,6 @@ class _TerminalPaneState extends State<TerminalPane> {
                   child: FilledButton.icon(
                     onPressed: () {
                       final message = send();
-                      if (mounted && handle == target) {
-                        _failedDraft = message == null ? null : text;
-                      }
                       if (message == null) {
                         Navigator.pop(sheet);
                       } else {
@@ -1373,76 +1373,78 @@ class _TerminalPaneState extends State<TerminalPane> {
     // A small viewport can scroll a stack of notices independently of xterm.
     final overlays = ValueListenableBuilder<bool>(
       valueListenable: _cursorLow,
-      builder: (context, cursorLow, _) {
-        final alignment = cursorLow
-            ? Alignment.topCenter
-            : Alignment.bottomCenter;
-        return Align(
-          alignment: alignment,
-          child: FractionallySizedBox(
-            heightFactor: .45,
-            child: Align(
-              alignment: alignment,
-              child: SingleChildScrollView(
-                primary: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _PaneOverlay(
-                      top: cursorLow,
-                      instant: widget.instantSearch,
-                      child: widget.search ? _searchBar() : null,
-                    ),
-                    _PaneOverlay(
-                      top: cursorLow,
-                      child: rejected != null || unconfirmed > 0
-                          ? Material(
-                              color: c.deck,
-                              child: Row(
-                                children: [
-                                  const SizedBox(width: 9),
-                                  Expanded(
-                                    child: Text(
-                                      [
-                                        if (unconfirmed > 0)
-                                          'DERMINAL got no confirmation for $unconfirmed input request${unconfirmed == 1 ? '' : 's'}. It did not resend the input.',
-                                        if (rejected != null)
-                                          'The host rejected your input. $rejected',
-                                      ].join(' '),
-                                      style: TextStyle(color: c.caution),
-                                    ),
-                                  ),
-                                  ToolButton(
-                                    'Dismiss input notice',
-                                    Icons.close,
-                                    () => app.clearInputNotice(session.sid),
-                                    dense: compact,
-                                  ),
-                                ],
-                              ),
-                            )
-                          : null,
-                    ),
-                    if (widget.mobile)
-                      PhoneBar(
-                        fromTop: cursorLow,
-                        child:
-                            active &&
-                                current == SessionStatus.approval &&
-                                !keyboard
-                            ? _approval(c)
-                            : null,
-                      ),
-                  ],
+      builder: (context, top, _) {
+        return CustomSingleChildLayout(
+          delegate: _OverlayPlacement(
+            top,
+            _highlight,
+            _view.currentState,
+            _scroll,
+          ),
+          child: SingleChildScrollView(
+            primary: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _PaneOverlay(
+                  top: top,
+                  instant: widget.instantSearch,
+                  child: widget.search ? _searchBar() : null,
                 ),
-              ),
+                _PaneOverlay(
+                  top: top,
+                  instant:
+                      _instantNoticeDismissal &&
+                      rejected == null &&
+                      unconfirmed == 0,
+                  child: rejected != null || unconfirmed > 0
+                      ? Material(
+                          color: c.deck,
+                          child: Row(
+                            children: [
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Text(
+                                  [
+                                    if (unconfirmed > 0)
+                                      'DERMINAL got no confirmation for $unconfirmed input request${unconfirmed == 1 ? '' : 's'}. It did not resend the input.',
+                                    if (rejected != null)
+                                      'The host rejected your input. $rejected',
+                                  ].join(' '),
+                                  style: TextStyle(color: c.caution),
+                                ),
+                              ),
+                              ToolButton(
+                                'Dismiss input notice',
+                                Icons.close,
+                                () {
+                                  _instantNoticeDismissal = Motion.fromKeyboard;
+                                  app.clearInputNotice(session.sid);
+                                },
+                                dense: compact,
+                              ),
+                            ],
+                          ),
+                        )
+                      : null,
+                ),
+                if (widget.mobile)
+                  PhoneBar(
+                    fromTop: top,
+                    child:
+                        active && current == SessionStatus.approval && !keyboard
+                        ? _approval(c)
+                        : null,
+                  ),
+              ],
             ),
           ),
         );
       },
     );
     terminal = Stack(
+      key: _viewport,
       fit: StackFit.expand,
       children: [
         terminal,
@@ -1741,6 +1743,45 @@ class _PaneStatus extends StatelessWidget {
           )
         : StatusPill(status, key: ValueKey(status)),
   );
+}
+
+// Search jumps can clamp at the first row. Use the measured strip height and
+// move only if the other edge really leaves the matched row clear.
+class _OverlayPlacement extends SingleChildLayoutDelegate {
+  _OverlayPlacement(this.top, this.hit, this.view, this.scroll)
+    : super(relayout: top && hit != null ? scroll : null);
+
+  final bool top;
+  final TerminalHighlight? hit;
+  final TerminalViewState? view;
+  final ScrollController scroll;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      BoxConstraints.tightFor(width: constraints.maxWidth)
+          .copyWith(maxHeight: constraints.maxHeight * .45);
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final bottom = Offset(0, size.height - childSize.height);
+    if (!top) return bottom;
+    final cell = hit?.range?.begin;
+    if (cell != null &&
+        view != null &&
+        scroll.hasClients &&
+        scroll.offset == scroll.position.minScrollExtent) {
+      final render = view!.renderTerminal;
+      final y = render.getOffset(cell).dy + (view!.widget.padding?.top ?? 0);
+      if (y < childSize.height && y + render.lineHeight <= bottom.dy) {
+        return bottom;
+      }
+    }
+    return Offset.zero;
+  }
+
+  @override
+  bool shouldRelayout(_OverlayPlacement old) =>
+      top != old.top || hit != old.hit || hit != null;
 }
 
 class _PaneOverlay extends StatefulWidget {
