@@ -15,7 +15,18 @@ See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.m
 
 ## Verification
 
-<!-- CHECKS -->
+**Intermediate integration checks** (not package verification):
+
+- App tree `141fe3c`: `flutter test --concurrency=2` exited 0, 379 passed. `flutter analyze` found no issues. `dart format` checked 74 files in `lib` and `test`, 0 changed.
+- Host at `659b24e`: `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 170 passed, 0 failed, 0 skipped.
+- `scripts/test-release.ps1` exited 0 for 1.3.0+8.
+
+**Windows profile: the 4.2 ms target was not met.** At `9dc1d13`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
+
+| Output | Median build | Median raster | Over budget (total) | Over budget (panel steps) | Over budget (moving box alone) |
+|---|---:|---:|---:|---:|---:|
+| Plain | 0.751 ms | 2.057 ms | 85/471 | 37/141 | 16/100 |
+| Styled | 1.105 ms | 4.708 ms | 382/491 | 117/152 | 23/104 |
 
 ## Local release files
 
@@ -74,7 +85,7 @@ Compare the APK signer's public certificate SHA-256 digest with this fingerprint
 - Tooltips keep their standard fade. Menus can still animate when they open or when you close them with Escape.
 - One input can contain up to 64 KiB, including terminal controls. Check the terminal before resending an unconfirmed draft. It may already have arrived.
 - The terminal groups adjacent ASCII characters with matching styles when they fit the grid. This does not guarantee 239 Hz.
-- DERMINAL blocks a second resume while a slow PowerShell profile loads. It keeps the old card if the launch fails before confirmation. Behavior with third-party profiles can vary.
+- DERMINAL blocks a second resume while a slow PowerShell profile loads. It keeps the old card if the launch fails before confirmation. Third-party profiles can behave differently. If PowerShell's constrained language mode blocks the completion signal after a failed resume, you may need to close the new shell before retrying.
 - PowerShell + Claude cannot resume in a network folder when `claude` is a `.cmd` or `.bat` file. DERMINAL asks for a local folder instead of failing silently.
 
 ## Not tested
