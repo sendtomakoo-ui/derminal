@@ -90,7 +90,7 @@ public sealed class ResumeTests : IAsyncLifetime, IDisposable
     public async Task ReturnWithoutHooksReleasesReservationAndPreservesExitCode(string profile)
     {
         string shim = Path.Combine(_root.FullName, "stand-in.cmd");
-        File.WriteAllText(shim, "@exit /b 37\r\n");
+        File.WriteAllText(shim, "@exit /b 17\r\n");
         var sessions = profile == "missing" ? Shell(null, "$env:PSModulePath = ''; ") : Shell(shim, profile);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
@@ -108,7 +108,7 @@ public sealed class ResumeTests : IAsyncLifetime, IDisposable
                 Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), "Set-Content result $LASTEXITCODE\r"u8.ToArray()));
                 string result = Path.Combine(_root.FullName, "result");
                 while (!File.Exists(result) || new FileInfo(result).Length == 0) await Task.Delay(25, timeout.Token);
-                Assert.Equal("37", File.ReadAllText(result).Trim());
+                Assert.Equal("17", File.ReadAllText(result).Trim());
             }
 
             Assert.Null(sessions.Create(_phone, _root.FullName, _id, null, null).Error);
@@ -147,6 +147,119 @@ public sealed class ResumeTests : IAsyncLifetime, IDisposable
             sessions.Hook(sid, "SessionStart", JsonSerializer.SerializeToElement(new { session_id = next, source = "resume" }));
             await Finish(sid);
             Assert.Equal("session_live", sessions.Create(_desktop, _root.FullName, next, null, null).Error);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ProfileClaudeProbeDoesNotConfirmOrReleaseTheResume()
+    {
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(_root.FullName, "claude.exe"));
+        var sessions = Shell(null, "& .\\claude.exe /d /q /k; Start-Sleep -Seconds 60; ");
+        var probe = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sessions.Changed += item =>
+        {
+            if (item.Activity == "claude") probe.TrySetResult();
+            if (item.Activity == "powershell" && probe.Task.IsCompleted) returned.TrySetResult();
+        };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            await probe.Task.WaitAsync(timeout.Token);
+            Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), "exit 0\r"u8.ToArray()));
+            await returned.Task.WaitAsync(timeout.Token);
+            Assert.Equal("session_live", sessions.Create(_phone, _root.FullName, _id, null, null).Error);
+            Assert.Null(await sessions.CloseAsync(_desktop, sid, force: true));
+            Assert.Null(sessions.Create(_phone, _root.FullName, _id, null, null).Error);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task MissingReturnEventIsSilentAndShellRemainsUsable()
+    {
+        // Let the host finish waiting, disposing its handle before the shell's finally opens it.
+        string shim = Path.Combine(_root.FullName, "exit.cmd");
+        File.WriteAllText(shim, "@exit /b 17\r\n");
+        var sessions = Shell(shim, "while (!(Test-Path go)) { Start-Sleep -Milliseconds 25 }; ");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            using (var signal = EventWaitHandle.OpenExisting($@"Local\DERMINAL-{sid:N}")) signal.Set();
+            while (sessions.Discover().Resumable.Length == 0) await Task.Delay(25, timeout.Token);
+            File.WriteAllText(Path.Combine(_root.FullName, "go"), "");
+            Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), "Set-Content result $LASTEXITCODE\r"u8.ToArray()));
+            string result = Path.Combine(_root.FullName, "result");
+            while (!File.Exists(result) || new FileInfo(result).Length == 0) await Task.Delay(25, timeout.Token);
+            Assert.Equal("17", File.ReadAllText(result).Trim());
+            Assert.True(sessions.TryGetRing(sid, out var ring));
+            string output = System.Text.Encoding.UTF8.GetString(ring!.Read(0, 65536).Data);
+            Assert.DoesNotContain("OpenExisting", output, StringComparison.Ordinal);
+            Assert.DoesNotContain("CategoryInfo", output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CtrlCBeforeTheResumeCommandRunsKeepsItReservedUntilClose()
+    {
+        // Run a disposable profile before the wrapped command, never the user's actual profile.
+        string profile = Path.Combine(_root.FullName, "profile.ps1");
+        File.WriteAllText(profile, """
+            param($Command)
+            try { Set-Content ready 1; Start-Sleep -Seconds 60 }
+            finally { [IO.File]::WriteAllText('interrupted', '1') }
+            & ([scriptblock]::Create($Command))
+            """);
+        var launch = ClaudeCommand.PowerShellArguments(Path.Combine(_root.FullName, "absent.cmd"), resume: _id);
+        launch.CommandLine = launch.CommandLine.Replace("-NoLogo -NoExit", $"-NoProfile -NoExit -File \"{profile}\"", StringComparison.Ordinal);
+        var sessions = new SessionManager(_store, new HostLog(_root.FullName), launch, new ClaudeDiscovery(_root.FullName));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            while (!File.Exists(Path.Combine(_root.FullName, "ready"))) await Task.Delay(25, timeout.Token);
+            Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), [3]));
+            while (!File.Exists(Path.Combine(_root.FullName, "interrupted"))) await Task.Delay(25, timeout.Token);
+            Assert.Equal("session_live", sessions.Create(_phone, _root.FullName, _id, null, null).Error);
+            Assert.Null(await sessions.CloseAsync(_desktop, sid, force: true));
+            Assert.Equal(_id, Assert.Single(sessions.Discover().Resumable).ClaudeSessionId);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CtrlCDuringStandInStartupReleasesTheResume()
+    {
+        var sessions = Shell(null, "function global:claude { Set-Content ready 1; Start-Sleep -Seconds 60 }; ");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            var (sid, error) = sessions.Create(_desktop, _root.FullName, _id, null, null, powerShell: true);
+            Assert.Null(error);
+            while (!File.Exists(Path.Combine(_root.FullName, "ready"))) await Task.Delay(25, timeout.Token);
+            Assert.Null(await sessions.InputAsync(_desktop, sid, Guid.NewGuid(), [3]));
+            while (sessions.Discover().Resumable.Length == 0) await Task.Delay(25, timeout.Token);
+            Assert.Equal("running", Assert.Single(sessions.List()).Status);
+            Assert.Null(sessions.Create(_phone, _root.FullName, _id, null, null).Error);
         }
         finally
         {

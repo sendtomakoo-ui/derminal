@@ -243,7 +243,8 @@ internal sealed class SessionManager
                     string name = $@"Local\DERMINAL-{sid:N}";
                     returned = new EventWaitHandle(false, EventResetMode.ManualReset, name);
                     launch.CommandLine = launch.CommandLine[..^1].Insert(index + prefix.Length, "try { ") +
-                        $" }} finally {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{name}'); [void]$e.Set(); $e.Dispose() }} }}\"";
+                        $" }} finally {{ try {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
+                        "[void]$e.Set(); $e.Dispose() } } catch {} }\"";
                 }
 
                 string environment = ClaudeCommand.EnvironmentBlock(sid, _hookPort, hooks ? terminal.HookToken : null, cli);
@@ -736,7 +737,9 @@ internal sealed class SessionManager
                             RemoveInactiveCards(resumed);
                         }
 
-                        bool returnedToShell = finished || (activity == "powershell" && terminal.Activity == "claude");
+                        // A profile can run its own Claude probe before our resume command starts.
+                        bool returnedToShell = finished || (activity == "powershell" && terminal.Activity == "claude" &&
+                            (!terminal.Resuming || item.ClaudeSessionId == terminal.ActiveClaudeId));
                         terminal.Activity = activity;
                         if (returnedToShell)
                         {
