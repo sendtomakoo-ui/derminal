@@ -17,8 +17,8 @@ See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.m
 
 **Integration checks** (not package verification):
 
-- App at `cc0b96c`: `flutter test --concurrency=2` exited 0, 389 passed, 0 failed. `flutter analyze` found no issues. `dart format` checked 76 files in `lib` and `test`, 0 changed.
-- Host at `659b24e`: `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 170 passed, 0 failed, 0 skipped.
+- App at `f4568d2`: `flutter test --concurrency=2` exited 0, 389 passed, 0 failed. `flutter analyze` found no issues. `dart format` checked 76 files in `lib` and `test`, 0 changed.
+- Host at `f4568d2`: `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 175 passed, 0 failed, 0 skipped.
 - `scripts/test-release.ps1` exited 0 for 1.3.0+8.
 
 **Windows profile: the 4.2 ms target was not met.** At `cc0b96c`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
