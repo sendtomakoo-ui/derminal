@@ -6,6 +6,7 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as wm;
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'panel_slide.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
@@ -36,6 +37,24 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   bool _confirmingStop = false;
   bool _sidebar = true;
   bool _details = false;
+  int _sidebarClicks = 0;
+  int _detailsClicks = 0;
+  bool _pointerUp = false;
+
+  // Pointer-up dispatch includes tap callbacks. A held typing key must not
+  // turn one of those clicks into a shortcut.
+  bool get _keyboardAction => Motion.fromKeyboard && !_pointerUp;
+
+  void _toggleSidebar() => setState(() {
+    if (!_keyboardAction) _sidebarClicks++;
+    _sidebar = !_sidebar;
+  });
+
+  void _toggleDetails() => setState(() {
+    if (!_keyboardAction) _detailsClicks++;
+    _details = !_details;
+  });
+
   bool _full = false;
   bool _maximized = false;
   String? _searchSid;
@@ -424,7 +443,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ToolButton(
               _sidebar ? 'Hide sessions sidebar' : 'Show sessions sidebar',
               Icons.view_sidebar_outlined,
-              () => setState(() => _sidebar = !_sidebar),
+              _toggleSidebar,
               selected: _sidebar,
               dense: true,
             ),
@@ -754,7 +773,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   if (MediaQuery.sizeOf(context).width < 1040) {
                     unawaited(showDetails(context, app, session));
                   } else {
-                    setState(() => _details = !_details);
+                    _toggleDetails();
                   }
                 },
                 selected: _details && MediaQuery.sizeOf(context).width >= 1040,
@@ -910,14 +929,17 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   if (_guide.value case final value?) app.resizeSplit(value);
                   _guide.value = null;
                 },
-                child: ColoredBox(
-                  color: c.deck,
-                  child: Center(
-                    child: ColoredBox(
-                      color: c.rule,
-                      child: SizedBox(
-                        width: vertical ? 1 : 21,
-                        height: vertical ? 21 : 1,
+                child: Builder(
+                  builder: (context) => ColoredBox(
+                    key: const ValueKey('split-grip'),
+                    color: Focus.of(context).hasFocus ? c.signal : c.deck,
+                    child: Center(
+                      child: ColoredBox(
+                        color: c.rule,
+                        child: SizedBox(
+                          width: vertical ? 1 : 21,
+                          height: vertical ? 21 : 1,
+                        ),
                       ),
                     ),
                   ),
@@ -1059,105 +1081,105 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     final details = MediaQuery.sizeOf(context).width >= 1040
         ? app.current
         : null;
-    final keys = HardwareKeyboard.instance.logicalKeysPressed;
-    final instant =
-        keys.contains(LogicalKeyboardKey.enter) ||
-        keys.contains(LogicalKeyboardKey.numpadEnter) ||
-        keys.contains(LogicalKeyboardKey.space);
     return Scaffold(
-      body: Focus(
-        autofocus: true,
-        onKeyEvent: _shortcuts,
-        child: _full
-            ? pane
-            : Column(
-                children: [
-                  _titleBar(context),
-                  const Divider(),
-                  Expanded(
-                    child: PanelSlide(
-                      open: _details && details != null,
-                      extent: 251,
-                      instant: instant || details == null,
-                      onSettled: _revealTab,
-                      panel: Material(
-                        color: c.deck,
-                        child: Row(
-                          children: [
-                            const VerticalDivider(width: 1),
-                            if (details != null)
-                              SizedBox(
-                                width: 250,
-                                child: Column(
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        12,
-                                        3,
-                                        3,
-                                        3,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          const Expanded(
-                                            child: Text(
-                                              'Session details',
-                                              style: TextStyle(
-                                                fontWeight: FontWeight.w700,
+      body: Listener(
+        onPointerUp: (_) {
+          _pointerUp = true;
+          scheduleMicrotask(() => _pointerUp = false);
+        },
+        child: Focus(
+          autofocus: true,
+          onKeyEvent: _shortcuts,
+          child: _full
+              ? pane
+              : Column(
+                  children: [
+                    _titleBar(context),
+                    const Divider(),
+                    Expanded(
+                      child: PanelSlide(
+                        open: _details && details != null,
+                        extent: 251,
+                        clicks: _detailsClicks,
+                        onSettled: _revealTab,
+                        panel: Material(
+                          color: c.deck,
+                          child: Row(
+                            children: [
+                              const VerticalDivider(width: 1),
+                              if (details != null)
+                                SizedBox(
+                                  width: 250,
+                                  child: Column(
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          12,
+                                          3,
+                                          3,
+                                          3,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Expanded(
+                                              child: Text(
+                                                'Session details',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          ToolButton(
-                                            'Hide session details',
-                                            Icons.close,
-                                            () => setState(
-                                              () => _details = false,
+                                            ToolButton(
+                                              'Hide session details',
+                                              Icons.close,
+                                              _toggleDetails,
+                                              dense: true,
                                             ),
-                                            dense: true,
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                    const Divider(),
-                                    Expanded(
-                                      child: SessionDetails(
-                                        app: app,
-                                        session: details,
+                                      const Divider(),
+                                      Expanded(
+                                        child: SessionDetails(
+                                          app: app,
+                                          session: details,
+                                        ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      child: PanelSlide(
-                        open: _sidebar,
-                        left: !sidebarRight,
-                        extent: 226,
-                        instant: instant,
-                        onSettled: _revealTab,
-                        panel: Row(
-                          children: [
-                            if (sidebarRight) const VerticalDivider(width: 1),
-                            _sidebarPanel(context),
-                            if (!sidebarRight) const VerticalDivider(width: 1),
-                          ],
-                        ),
-                        child: Column(
-                          children: [
-                            _tabs(context),
-                            const Divider(),
-                            Expanded(child: pane),
-                          ],
+                        child: PanelSlide(
+                          open: _sidebar,
+                          left: !sidebarRight,
+                          extent: 226,
+                          clicks: _sidebarClicks,
+                          onSettled: _revealTab,
+                          panel: Row(
+                            children: [
+                              if (sidebarRight) const VerticalDivider(width: 1),
+                              _sidebarPanel(context),
+                              if (!sidebarRight)
+                                const VerticalDivider(width: 1),
+                            ],
+                          ),
+                          child: Column(
+                            children: [
+                              _tabs(context),
+                              const Divider(),
+                              Expanded(child: pane),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const Divider(),
-                  _status(context),
-                ],
-              ),
+                    const Divider(),
+                    _status(context),
+                  ],
+                ),
+        ),
       ),
     );
   }

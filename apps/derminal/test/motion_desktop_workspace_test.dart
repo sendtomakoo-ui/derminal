@@ -2,6 +2,7 @@ import 'package:derminal/desktop.dart';
 import 'package:derminal/motion.dart';
 import 'package:derminal/terminal_pane.dart';
 import 'package:derminal/theme.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
@@ -58,6 +59,60 @@ Finder _line(String name) => find.byKey(ValueKey('$name-signal'));
 
 void main() {
   final panes = find.byType(TerminalPane);
+  testWidgets(
+    'panel intent survives key release; typing does not swallow clicks',
+    (tester) async {
+      await _start(tester);
+      final start = tester.getRect(panes);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      tester
+          .widget<ToolButton>(
+            find.byWidgetPredicate(
+              (w) => w is ToolButton && w.label == 'Hide sessions sidebar',
+            ),
+          )
+          .onPressed!();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(find.text('Sessions'), findsNothing);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.tap(find.byTooltip('Show sessions sidebar'));
+      await tester.pump();
+      await tester.pump(Motion.panel ~/ 2);
+      expect(tester.getRect(panes).left, inExclusiveRange(6, start.left));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump(Motion.panel);
+      expect(tester.getRect(panes), start);
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets(
+    'details snap across the breakpoint and grip shows keyboard focus',
+    (tester) async {
+      final app = (await _start(tester, split: true)).app;
+      await tester.tap(find.byTooltip('Session details'));
+      await tester.pumpAndSettle();
+      final start = tester.getRect(panes.last);
+      tester.view.physicalSize = const Size(1039, 820);
+      await tester.pump();
+      expect(find.text('Session details'), findsNothing);
+      tester.view.physicalSize = const Size(1520, 820);
+      await tester.pump();
+      expect(tester.getRect(panes.last), start);
+      final grip = find.byKey(const ValueKey('split-grip'));
+      Focus.of(tester.element(grip)).requestFocus();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<ColoredBox>(grip).color, app.themeSpec.primary);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(tester.getRect(panes.last).width, lessThan(start.width));
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
   testWidgets('card gutters, grip and signals fit every desktop layout', (
     tester,
   ) async {
