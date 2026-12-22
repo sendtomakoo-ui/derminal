@@ -1,6 +1,7 @@
 // Build with flutter build windows --profile -t test/bench/motion_bench.dart.
 // The native Windows runner activates its window before Dart starts.
 // Set BENCH_NOSTREAM to measure UI motion without fake terminal output.
+// BENCH_WORKLOAD: plain (default), mixed (ANSI TUI), or blank (empty lines).
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -24,7 +25,26 @@ final _ids = [
   for (var i = 1; i <= 4; i++) '00000000-0000-4000-8000-00000000000$i',
 ];
 
+// A scrolling, styled coding session. The last four writes update the same
+// status row, like a terminal UI redrawing while a command is in flight.
+String _mixed(int tick) => switch (tick % 14) {
+  0 => '\x1b[1;36m● Read\x1b[0m lib/workspace.dart\r\n',
+  1 => '  └─ \x1b[2mRead 120 lines (ctrl+o to expand)\x1b[0m\r\n',
+  2 => '• Updating \x1b[3;33mthe frame counter\x1b[0m and tests\r\n',
+  3 => '  \x1b[1mUpdate\x1b[0m\x1b[5Cmain.dart:$tick\r\n',
+  4 => '  \x1b[41;97m- final count = oldValue;   \x1b[0m\r\n',
+  5 => '  \x1b[42;30m+ final count = nextValue;  \x1b[0m\r\n',
+  6 => '│ \x1b[32mTests passed\x1b[0m │ \u{1f680} 你好 \u{1f4c1} │\r\n',
+  7 => '  \x1b[4mopen file\x1b[0m \x1b[2mctrl + click to view\x1b[0m\r\n',
+  8 => '\x1b[7m EDIT \x1b[0m \x1b[36mmain\x1b[0m\x1b[8CContext: 42%\r\n',
+  9 => '╰─ \x1b[1;32mDone\x1b[0m  2 files changed, 4 insertions\r\n',
+  final i =>
+    '\r\x1b[33m${'⠋⠙⠹⠸'[i - 10]} Working\x1b[0m  step $tick${i == 13 ? '\r\n' : ''}',
+};
+
 class _Host implements LocalHost, HostLink {
+  final workload = Platform.environment['BENCH_WORKLOAD'] ?? 'plain';
+  int _tick = 0;
   final _frames = StreamController<Object>();
   final _offsets = <String, int>{};
   final ready = Completer<void>();
@@ -66,9 +86,11 @@ class _Host implements LocalHost, HostLink {
 
   // Send protocol frames, not direct terminal writes, to every visible pane.
   void stream(Timer timer) {
-    final line = utf8.encode(
-      'frame ${timer.tick}: streaming terminal output\r\n',
-    );
+    final line = utf8.encode(switch (workload) {
+      'blank' => '\r\n',
+      'mixed' => _mixed(_tick++),
+      _ => 'frame ${timer.tick}: streaming terminal output\r\n',
+    });
     for (final sid in _offsets.keys) {
       final bytes = Uint8List(25 + line.length)
         ..[0] = 1
