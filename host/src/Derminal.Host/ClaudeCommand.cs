@@ -104,6 +104,8 @@ internal static partial class ClaudeCommand
             FreeEnvironmentStrings(block);
         }
 
+        // npm's claude.cmd can invoke node by name. Never prefer a project-local executable.
+        env["NoDefaultCurrentDirectoryInExePath"] = "1";
         if (hookToken is null)
         {
             env.Remove("DERMINAL_SID");

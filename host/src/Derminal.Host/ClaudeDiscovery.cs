@@ -22,12 +22,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
     private IEnumerable<(LiveSession Session, bool ShellChild)> ReadLive(Func<Process, bool>? shellChild = null)
     {
-        if (!Directory.Exists(_registry))
-        {
-            yield break;
-        }
-
-        foreach (string path in Directory.EnumerateFiles(_registry, "*.json", FileOptions))
+        foreach (string path in Entries(_registry, "*.json"))
         {
             if (!int.TryParse(Path.GetFileNameWithoutExtension(path), System.Globalization.CultureInfo.InvariantCulture, out int pid) ||
                 pid <= 0)
@@ -65,8 +60,8 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
     private ResumableSession[] Resumable(HashSet<Guid> active)
     {
-        var candidates = Projects().SelectMany(static dir => Directory.EnumerateFiles(dir, "*.jsonl", FileOptions))
-            .Take(4096).Where(file => Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out Guid id) &&
+        var candidates = Projects().SelectMany(static dir => Entries(dir, "*.jsonl"))
+            .Where(file => Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "D", out Guid id) &&
                 id != Guid.Empty && !active.Contains(id))
             .Select(static file => (File: file, Modified: Modified(file)))
             .OrderByDescending(static item => item.Modified).Take(128);
@@ -110,9 +105,21 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
     private static readonly EnumerationOptions FileOptions = new() { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
 
-    private IEnumerable<string> Projects() => Directory.Exists(_projects)
-        ? Directory.EnumerateDirectories(_projects, "*", FileOptions).Take(1024)
-        : [];
+    private IEnumerable<string> Projects() => Entries(_projects);
+
+    internal static IEnumerable<string> Entries(string directory, string? filePattern = null)
+    {
+        try
+        {
+            return filePattern is null ? Directory.EnumerateDirectories(directory, "*", FileOptions)
+                : Directory.EnumerateFiles(directory, filePattern, FileOptions);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // A project can disappear after enumeration of its parent.
+            return [];
+        }
+    }
 
     private static ResumableSession? ReadConversation(string path, DateTimeOffset modified)
     {

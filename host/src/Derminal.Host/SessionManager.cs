@@ -112,6 +112,13 @@ internal sealed class SessionManager
             return (default, "read_only");
         }
 
+        // Resolve opens the directory (including UNC shares). Authorize the path first, then
+        // check the final target under the lock in case of junctions or a settings change.
+        if (!client.Local && !_store.Settings().ApprovedDirs.Any(approved => ApprovedDirectory.Contains(approved, cwd)))
+        {
+            return (default, "cwd_not_approved");
+        }
+
         string? directory = ApprovedDirectory.Resolve(cwd);
         if (directory is null)
         {
