@@ -274,20 +274,31 @@ internal sealed class WireConnection : IAsyncDisposable
         foreach (var sub in _subs.Values)
         {
             pending += Backlog(sub);
-            if (pending > limit)
-            {
-                foreach (var reset in _subs.Values)
-                {
-                    var (_, end) = reset.Ring.Range;
-                    if (end > reset.From)
-                    {
-                        reset.Reset = true;
-                        reset.ReplayThrough = end;
-                    }
-                }
+        }
 
+        if (pending <= limit)
+        {
+            return;
+        }
+
+        // Only sort when over budget. Replaying bytes don't count against the live backlog.
+        foreach (var sub in _subs.Values.OrderByDescending(Backlog))
+        {
+            ulong end = sub.Ring.Range.End;
+            ulong from = Math.Max(sub.From, sub.ReplayThrough);
+            if (end <= from)
+            {
+                continue;
+            }
+
+            sub.Reset = true;
+            sub.ReplayThrough = end;
+            if (end - from >= pending - limit)
+            {
                 break;
             }
+
+            pending -= end - from;
         }
     }
 
@@ -313,7 +324,7 @@ internal sealed class WireConnection : IAsyncDisposable
             var (start, end) = sub.Ring.Range;
             if (sub.Reset || sub.From < start || sub.From > end)
             {
-                return Reset(sid, sub, start, end, next);
+                return Reset(sid, sub, next);
             }
 
             if (sub.From == end)
@@ -324,7 +335,7 @@ internal sealed class WireConnection : IAsyncDisposable
             var chunk = sub.Ring.Read(sub.From, OutputChunk);
             if (chunk.Reset)
             {
-                return Reset(sid, sub, chunk.From, chunk.End, next);
+                return Reset(sid, sub, next);
             }
 
             sub.From += (ulong)chunk.Data.Length;
@@ -335,8 +346,9 @@ internal sealed class WireConnection : IAsyncDisposable
         return null;
     }
 
-    private Outgoing Reset(Guid sid, Subscription sub, ulong start, ulong end, int next)
+    private Outgoing Reset(Guid sid, Subscription sub, int next)
     {
+        var (start, end) = sub.Ring.ReplayRange();
         sub.From = start;
         sub.ReplayThrough = end;
         sub.Reset = false;

@@ -6,6 +6,8 @@ namespace Derminal.Host;
 
 internal sealed class HostStore : IDisposable
 {
+    private const int AuditLimit = 10_000;
+    private int _auditCount;
     private readonly SqliteConnection _db;
     private readonly object _gate = new();
 
@@ -33,6 +35,11 @@ internal sealed class HostStore : IDisposable
                 CREATE TABLE IF NOT EXISTS theme (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
                 """);
             MigrateSessions();
+            // Trim legacy logs once. This store is the only writer; subsequent inserts evict by primary key.
+            Execute("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET $limit)",
+                ("$limit", AuditLimit));
+            using var count = Command("SELECT COUNT(*) FROM audit");
+            _auditCount = (int)(long)count.ExecuteScalar()!;
         }
         catch
         {
@@ -196,9 +203,27 @@ internal sealed class HostStore : IDisposable
     public void Seen(Guid deviceId) => Execute("UPDATE devices SET last_seen_at=$at WHERE device_id=$id",
         ("$at", DateTimeOffset.UtcNow), ("$id", deviceId));
 
-    public void Audit(string @event, string? deviceId, Guid? sid, string? ip) => Execute("""
-        INSERT INTO audit(at, event, device_id, sid, ip) VALUES($at, $event, $device, $sid, $ip)
-        """, ("$at", DateTimeOffset.UtcNow), ("$event", @event), ("$device", deviceId), ("$sid", sid), ("$ip", ip));
+    public void Audit(string @event, string? deviceId, Guid? sid, string? ip)
+    {
+        lock (_gate)
+        {
+            using var transaction = _auditCount == AuditLimit ? _db.BeginTransaction() : null;
+            using var command = Command("""
+                INSERT INTO audit(at, event, device_id, sid, ip) VALUES($at, $event, $device, $sid, $ip)
+                """, ("$at", DateTimeOffset.UtcNow), ("$event", @event), ("$device", deviceId), ("$sid", sid), ("$ip", ip));
+            command.Transaction = transaction;
+            command.ExecuteNonQuery();
+            if (transaction is null)
+            {
+                _auditCount++;
+                return;
+            }
+
+            command.CommandText = "DELETE FROM audit WHERE id = (SELECT MIN(id) FROM audit)";
+            command.ExecuteNonQuery();
+            transaction.Commit();
+        }
+    }
 
     public AuditItem[] AuditLog(int limit)
     {
