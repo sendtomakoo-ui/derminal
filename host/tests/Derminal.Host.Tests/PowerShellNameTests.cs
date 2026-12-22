@@ -87,6 +87,33 @@ public sealed class PowerShellNameTests : IAsyncLifetime, IDisposable
         Assert.Equal("Other", Assert.Single(_sessions.Discover().Resumable).Title);
     }
 
+    [Theory]
+    [InlineData("startup")]
+    [InlineData("resume")]
+    public void UnrelatedConversationKeepsCardTextButDoesNotInheritTheName(string source)
+    {
+        var first = Guid.NewGuid();
+        Start(first, "startup");
+        Assert.Null(_sessions.Rename(_client, _sid, "Mine", "derminal"));
+        _sessions.Hook(_sid, "SessionEnd", JsonSerializer.SerializeToElement(new { session_id = first }));
+        Transcript(_id, """{"type":"ai-title","aiTitle":"Suggestion"}""");
+        Start(_id, source);
+        Assert.Equal("Mine", Assert.Single(_sessions.List()).Title);
+        Assert.DoesNotContain(_id, _store.Names().Keys);
+        Start(Guid.NewGuid(), "clear");
+        Assert.Equal(first, Assert.Single(_store.Names()).Key);
+    }
+
+    [Fact]
+    public void ClaudeOnlyTitleDoesNotBecomeAStoredNameAfterClear()
+    {
+        Transcript(_id, """{"type":"custom-title","customTitle":"Only in Claude"}""");
+        Start(_id, "resume");
+        Assert.Equal("Only in Claude", Assert.Single(_sessions.List()).Title);
+        Start(Guid.NewGuid(), "clear");
+        Assert.Empty(_store.Names());
+    }
+
     [Fact]
     public void SharedNameStaysSharedAfterClear()
     {
