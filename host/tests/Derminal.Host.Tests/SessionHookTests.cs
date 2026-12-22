@@ -119,6 +119,49 @@ public sealed class SessionHookTests : IAsyncLifetime, IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("\r", "working")]
+    [InlineData("\u001b", "waiting")]
+    public async Task ReplayedInputCannotDismissAnotherPrompt(string choice, string status)
+    {
+        var (sid, error) = _sessions.Create(_client, _root.FullName, null, null, null);
+        Assert.Null(error);
+        var payload = JsonSerializer.SerializeToElement(new { session_id = Item().ClaudeSessionId });
+        var id = Guid.NewGuid();
+        var data = Encoding.UTF8.GetBytes(choice);
+        _sessions.Hook(sid, "PermissionRequest", payload);
+        Assert.Null(await _sessions.InputAsync(_client, sid, id, data));
+        Assert.Equal(status, Item().Status);
+        _sessions.Hook(sid, "PermissionRequest", payload);
+        Assert.Null(await _sessions.InputAsync(_client, sid, id, data));
+        Assert.Equal("approval", Item().Status);
+    }
+
+    [Fact]
+    public async Task FailedShellResumeReleasesReservationWithoutClosingShell()
+    {
+        string shim = Path.Combine(_root.FullName, "exit.cmd");
+        File.WriteAllText(shim, "@echo failed>\"%~dp0ended.txt\"\r\n@exit /b 17\r\n");
+        var id = Guid.NewGuid();
+        var launch = ClaudeCommand.PowerShellArguments(shim, resume: id);
+        launch.CommandLine = launch.CommandLine.Replace("-NoLogo", "-NoProfile -NoLogo", StringComparison.Ordinal);
+        var sessions = new SessionManager(_store, new HostLog(_root.FullName), launch, new ClaudeDiscovery(_root.FullName));
+        var returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sessions.Changed += item => { if (item.Activity == "powershell") returned.TrySetResult(); };
+        try
+        {
+            Assert.Null(sessions.Create(_client, _root.FullName, id, null, null, powerShell: true).Error);
+            await returned.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(File.Exists(Path.Combine(_root.FullName, "ended.txt")));
+            Assert.Null(sessions.Create(_client, _root.FullName, id, null, null, powerShell: true).Error);
+            Assert.Equal(2, sessions.List().Length);
+        }
+        finally
+        {
+            await sessions.StopAsync();
+        }
+    }
+
     [Fact]
     public async Task ResumingAnExitedConversationReplacesTheOldRow()
     {

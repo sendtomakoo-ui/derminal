@@ -29,7 +29,7 @@ The host keeps `derminal.db`, `hooks.json`, `host.json`, `cert.pfx.dpapi` and `l
 
 ### Sessions
 
-The host starts sessions through ConPTY. Launch holds the session lock until publication or rollback. This can briefly delay other sessions, but prevents a duplicate resume, a missed startup hook or shutdown overlooking a starting process. For managed and resumed sessions it resolves `claude.exe` or `claude.cmd` and passes `--session-id <uuid>` for a new session or `--resume <uuid>` to resume one. The `--settings` argument points to `hooks.json`. The child inherits the host environment with a session ID, hook port and session-specific hook token added.
+The host starts sessions through ConPTY. Launch holds the session lock until publication or rollback. This can briefly delay other sessions, but prevents a duplicate resume, a missed startup hook or shutdown overlooking a starting process. For managed and resumed sessions it resolves `claude.exe`, `claude.cmd` or `claude.bat` and passes `--session-id <uuid>` for a new session or `--resume <uuid>` to resume one. The `--settings` argument points to `hooks.json`. The child inherits the host environment with a session ID, hook port and session-specific hook token added.
 
 `powershellClaude` starts Windows PowerShell with `-NoExit` in the user's home directory, or in the conversation's directory for `resume`. Remote launches require approval before directory resolution and again for the resolved target. The host installs a shell-local `claude` function that forwards arguments and piped input to the resolved CLI with `--settings`. If the profile defines a `claude` function or alias, the host calls the CLI directly on the first launch and leaves subsequent calls to the profile. A missing hook executable does not prevent PowerShell from starting.
 
@@ -37,12 +37,12 @@ PowerShell inherits its own session ID, hook port and token when hooks are avail
 
 `SessionStart` attaches the conversation ID and existing working directory. A new ID resets transcript statistics. `SessionEnd` returns the shell to `running` but retains the last ID for resume. `ClaudeMonitor` checks the ConPTY job's process membership to report `claude`, `powershell` or `unknown` activity without reading terminal text. A transition from `claude` to `powershell` also clears a stale prompt if the end hook is missed. Direct launches without hooks only affect activity. Managed terminals ignore `SessionEnd` because `/clear` can also send it.
 
-At startup, the host checks the CLI file version or runs `--version` with a two-second timeout. Claude Code 2.1.335 and newer get direct-exec hooks. Older or unknown versions get quoted shell commands without `PermissionRequest`, `PostToolUseFailure`, `StopFailure` or `Interrupt`. `SessionEnd` runs synchronously.
+At startup, the host uses the file version only for an executable with product name `Claude Code`. Otherwise it runs `--version` with a two-second timeout. Claude Code 2.1.335 and newer get direct-exec hooks. Older or unknown versions get quoted shell commands without `PermissionRequest`, `PostToolUseFailure`, `StopFailure` or `Interrupt`. `SessionEnd` runs synchronously.
 
 Each session keeps its terminal output in a bounded ring buffer. The `scrollbackBytes` setting defaults to 4 MiB. Offsets count bytes from the start of the session. The host does not persist terminal output. Claude Code's own conversation transcripts are separate.
 
 - `SessionStart` sets running unless its source is `compact`. Prompt submission and tool start, success or failure set working. Background tools cannot clear waiting, and a tool start cannot clear approval.
-- `PermissionRequest` or `permission_prompt` sets approval. A successful controller write of Enter or a single choice from 1 to 9, optionally followed by Enter, sets working.
+- `PermissionRequest` or `permission_prompt` sets approval. Writing Enter or one choice from 1 to 9, optionally followed by Enter, sets working. A lone Escape sets waiting. Replayed input IDs are acknowledged without clearing a new prompt.
 - `Stop`, `StopFailure`, `Interrupt`, `idle_prompt`, `elicitation_dialog` and `elicitation_url_dialog` set waiting.
 - On exit, a requested close or interrupt sets stopped. Otherwise a zero exit code sets completed and a nonzero exit sets error.
 - The host does not infer status from terminal text. It reads model and token usage from the transcript supplied by the hooks. It uses the latest reported assistant model and counts the latest usage per message ID. Missing metadata is omitted.

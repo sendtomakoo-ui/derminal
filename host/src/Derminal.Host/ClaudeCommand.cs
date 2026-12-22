@@ -15,7 +15,7 @@ internal static partial class ClaudeCommand
                 continue;
             }
 
-            foreach (string name in new[] { "claude.exe", "claude.cmd" })
+            foreach (string name in new[] { "claude.exe", "claude.cmd", "claude.bat" })
             {
                 string file = Path.Combine(path, name);
                 if (File.Exists(file))
@@ -28,10 +28,13 @@ internal static partial class ClaudeCommand
         return null;
     }
 
+    public static bool IsScript(string? cli) => cli is not null &&
+        (cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || cli.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+
     public static (string Executable, string CommandLine) Arguments(string claude, Guid id, bool resume, string settings)
     {
         string args = $"{(resume ? "--resume" : "--session-id")} {id:D} --settings \"{settings}\"";
-        if (!claude.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+        if (!IsScript(claude))
         {
             return (claude, $"\"{claude}\" {args}");
         }
@@ -95,7 +98,7 @@ internal static partial class ClaudeCommand
         return JsonSerializer.SerializeToUtf8Bytes(new { hooks }, WireJson.Options);
     }
 
-    public static unsafe string EnvironmentBlock(Guid sid = default, int hookPort = 0, byte[]? hookToken = null)
+    public static unsafe string EnvironmentBlock(Guid sid = default, int hookPort = 0, byte[]? hookToken = null, string? claude = null)
     {
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         char* block = GetEnvironmentStrings();
@@ -123,8 +126,12 @@ internal static partial class ClaudeCommand
             FreeEnvironmentStrings(block);
         }
 
-        // npm's claude.cmd can invoke node by name. Never prefer a project-local executable.
-        env["NoDefaultCurrentDirectoryInExePath"] = "1";
+        // npm shims can invoke node by name. Leave native launches' inherited policy alone.
+        if (IsScript(claude))
+        {
+            env["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+
         if (hookToken is null)
         {
             env.Remove("DERMINAL_SID");

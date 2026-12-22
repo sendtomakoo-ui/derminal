@@ -128,13 +128,14 @@ internal sealed class SessionManager
         }
 
         var command = _terminalCommand;
+        string? cli = command?.Executable ?? ClaudeCommand.Find();
         bool hooks = command is not null || File.Exists(_hookExe);
         if (powerShell)
         {
-            command ??= ClaudeCommand.PowerShellArguments(ClaudeCommand.Find(), hooks ? HostFiles.HooksFile : null, resume);
+            command ??= ClaudeCommand.PowerShellArguments(cli, hooks ? HostFiles.HooksFile : null, resume);
         }
 
-        string? executable = command?.Executable ?? ClaudeCommand.Find();
+        string? executable = command?.Executable ?? cli;
         if (executable is null)
         {
             return (default, "claude_not_found");
@@ -183,7 +184,7 @@ internal sealed class SessionManager
                 }
             }
 
-            if (executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) && directory.StartsWith(@"\\", StringComparison.Ordinal))
+            if (ClaudeCommand.IsScript(executable) && directory.StartsWith(@"\\", StringComparison.Ordinal))
             {
                 return (default, "cmd_requires_local_cwd");
             }
@@ -206,7 +207,7 @@ internal sealed class SessionManager
             try
             {
                 var launch = command ?? ClaudeCommand.Arguments(executable, claudeId!.Value, resume is not null, HostFiles.HooksFile);
-                string environment = ClaudeCommand.EnvironmentBlock(sid, _hookPort, hooks ? terminal.HookToken : null);
+                string environment = ClaudeCommand.EnvironmentBlock(sid, _hookPort, hooks ? terminal.HookToken : null, cli);
                 _store.Save(item);
                 terminal.Pty = ConPty.Start(launch.Executable, launch.CommandLine, directory, environment, (short)item.Cols, (short)item.Rows,
                     (bytes, length) =>
@@ -325,8 +326,9 @@ internal sealed class SessionManager
 
     public async Task<string?> InputAsync(ClientIdentity client, Guid sid, Guid id, byte[] data)
     {
-        Task<string?> pending;
+        Task<(string? Error, bool Written)> pending;
         int? approval = null;
+        bool escape = data is [0x1b];
         lock (_gate)
         {
             if (!_terminals.TryGetValue(sid, out var terminal) || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
@@ -340,7 +342,7 @@ internal sealed class SessionManager
                 return "not_controller";
             }
 
-            if (_items[sid].Status == "approval" && IsApprovalChoice(data))
+            if (_items[sid].Status == "approval" && (escape || IsApprovalChoice(data)))
             {
                 approval = terminal.Approval;
             }
@@ -357,8 +359,8 @@ internal sealed class SessionManager
             }
         }
 
-        string? error = await pending.ConfigureAwait(false);
-        if (error is null && approval is not null)
+        var (error, written) = await pending.ConfigureAwait(false);
+        if (written && approval is not null)
         {
             lock (_gate)
             {
@@ -366,7 +368,7 @@ internal sealed class SessionManager
                 if (_terminals.TryGetValue(sid, out var terminal) && terminal.Approval == approval &&
                     !terminal.Closing && !terminal.Pty.Exited.IsCompleted && _items[sid] is { Status: "approval" } item)
                 {
-                    Save(item with { Status = "working", LastActivityAt = DateTimeOffset.UtcNow });
+                    Save(item with { Status = escape ? "waiting" : "working", LastActivityAt = DateTimeOffset.UtcNow });
                 }
             }
         }
@@ -575,7 +577,8 @@ internal sealed class SessionManager
                 {
                     if (!_stopping && !terminal.Closing && !terminal.Pty.Exited.IsCompleted && _items.TryGetValue(sid, out var item))
                     {
-                        bool returnedToShell = terminal.Activity == "claude" && activity == "powershell";
+                        // A failed resume can return to the shell before the first poll, without a start hook.
+                        bool returnedToShell = activity == "powershell" && (terminal.Activity == "claude" || item.ClaudeSessionId is null);
                         terminal.Activity = activity;
                         if (returnedToShell)
                         {

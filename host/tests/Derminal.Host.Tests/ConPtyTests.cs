@@ -35,8 +35,10 @@ public sealed partial class ConPtyTests
             await using (var pty = StartWithRedirectedParent(executable,
                 $"\"{executable}\" -NoProfile -NonInteractive -EncodedCommand {encoded}", directory.FullName, ring))
             {
-                Assert.Null(await pty.WriteAsync(Guid.NewGuid(), "fixture input\r"u8.ToArray(), static () => true)
-                    .WaitAsync(TimeSpan.FromSeconds(10)));
+                var result = await pty.WriteAsync(Guid.NewGuid(), "fixture input\r"u8.ToArray(), static () => true)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Null(result.Error);
+                Assert.True(result.Written);
                 exit = await pty.Exited.WaitAsync(TimeSpan.FromSeconds(10));
             }
 

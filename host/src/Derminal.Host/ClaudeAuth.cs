@@ -94,7 +94,8 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
         {
             try
             {
-                if (Version.TryParse(FileVersionInfo.GetVersionInfo(cli).FileVersion, out var version))
+                var info = FileVersionInfo.GetVersionInfo(cli);
+                if (info.ProductName == "Claude Code" && Version.TryParse(info.FileVersion, out var version))
                 {
                     return version;
                 }
@@ -163,7 +164,7 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
     private async Task<T?> CommandAsync<T>(string cli, string arguments, Func<int, ReadOnlyMemory<byte>, T?> parse,
         CancellationToken cancellation, int timeoutSeconds = 5) where T : class
     {
-        bool script = cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
+        bool script = ClaudeCommand.IsScript(cli);
         if (script && cli.Contains('%', StringComparison.Ordinal))
         {
             log.Write("claude_auth_invalid_path");
@@ -181,9 +182,13 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                Environment = { ["NoDefaultCurrentDirectoryInExePath"] = "1" },
             },
         };
+        if (script)
+        {
+            process.StartInfo.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+
         cancellation.ThrowIfCancellationRequested();
         byte[] buffer = new byte[64 * 1024 + 1];
         try

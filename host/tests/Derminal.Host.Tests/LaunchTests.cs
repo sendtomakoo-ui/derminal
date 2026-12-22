@@ -2,18 +2,20 @@ namespace Derminal.Host.Tests;
 
 public sealed class LaunchTests
 {
-    [Fact]
-    public async Task CommandShimCannotRunNodeFromTheWorkingDirectory()
+    [Theory]
+    [InlineData("claude.cmd")]
+    [InlineData("claude.bat")]
+    public async Task CommandShimCannotRunNodeFromTheWorkingDirectory(string fileName)
     {
         var root = Directory.CreateTempSubdirectory("derminal-node-");
         try
         {
             string cwd = root.CreateSubdirectory("project").FullName;
             File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(cwd, "node.exe"));
-            string shim = Path.Combine(root.FullName, "claude.cmd");
+            string shim = Path.Combine(root.FullName, fileName);
             File.WriteAllText(shim, "@set PATH=%SystemRoot%\\System32\r\n@node /d /c exit 42\r\n@exit /b %errorlevel%\r\n");
             var command = ClaudeCommand.Arguments(shim, Guid.NewGuid(), false, "hooks.json");
-            await using var pty = ConPty.Start(command.Executable, command.CommandLine, cwd, ClaudeCommand.EnvironmentBlock(),
+            await using var pty = ConPty.Start(command.Executable, command.CommandLine, cwd, ClaudeCommand.EnvironmentBlock(claude: shim),
                 120, 30, static (_, _) => { });
             Assert.Equal(9009, await pty.Exited.WaitAsync(TimeSpan.FromSeconds(10)));
         }
@@ -21,6 +23,16 @@ public sealed class LaunchTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    [Fact]
+    public void NativeLaunchPreservesInheritedSearchPolicy()
+    {
+        const string variable = "NoDefaultCurrentDirectoryInExePath";
+        var inherited = Environment.GetEnvironmentVariable(variable);
+        var policy = ClaudeCommand.EnvironmentBlock(claude: "claude.exe").Split('\0').SingleOrDefault(entry =>
+            entry.StartsWith(variable + "=", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(inherited, policy?[(variable.Length + 1)..]);
     }
 
     [Fact]

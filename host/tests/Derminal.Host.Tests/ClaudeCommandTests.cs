@@ -68,6 +68,25 @@ public sealed class ClaudeCommandTests
         }
     }
 
+    [Fact]
+    public async Task UnrelatedExecutableVersionDoesNotEnableModernHooks()
+    {
+        var root = Directory.CreateTempSubdirectory("derminal-version-");
+        try
+        {
+            // A class library has version metadata but cannot answer a CLI probe.
+            string wrapper = Path.Combine(root.FullName, "wrapper.exe");
+            File.Copy(typeof(ClaudeCommandTests).Assembly.Location, wrapper);
+            Assert.True(Version.TryParse(FileVersionInfo.GetVersionInfo(wrapper).FileVersion, out _));
+            var cli = new ClaudeAuth(new HostLog(root.FullName), executable: wrapper);
+            Assert.Null(await cli.VersionAsync(CancellationToken.None));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("unknown", false)]
     [InlineData("2.1.334", false)]
