@@ -89,7 +89,6 @@ class _TerminalPaneState extends State<TerminalPane> {
   bool _openImeOnControl = false;
   bool _imeEnabled = false;
   String? _composing;
-  String? _failedDraft;
   ({int pointer, Offset position, Duration time})? _tap;
   int _hit = -1;
   double? _pinchStart;
@@ -169,7 +168,6 @@ class _TerminalPaneState extends State<TerminalPane> {
     super.didUpdateWidget(oldWidget);
     final terminalChanged = _bound != handle.terminal;
     final sessionChanged = oldWidget.session.sid != session.sid;
-    if (sessionChanged || oldWidget.app != app) _failedDraft = null;
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_checkTarget);
       app.addListener(_checkTarget);
@@ -797,7 +795,7 @@ class _TerminalPaneState extends State<TerminalPane> {
         ? '\x1b[200~$value\x1b[201~'
         : value.replaceAll('\n', '\r');
     // AppState checks the UTF-8 limit on the complete frame, never a chunk.
-    return _sendInput(enter ? '$data\r' : data);
+    return enter ? _sendInput('$data\r', draft: text) : _sendInput(data);
   }
 
   bool _clipboardKey(
@@ -842,8 +840,8 @@ class _TerminalPaneState extends State<TerminalPane> {
     _followInput();
   }
 
-  bool _sendInput(String data) {
-    if (!app.input(session.sid, data)) return false;
+  bool _sendInput(String data, {String? draft}) {
+    if (!app.input(session.sid, data, draft: draft)) return false;
     _followInput();
     return true;
   }
@@ -1081,7 +1079,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     if (!_validTarget) return;
     final epoch = _inputEpoch;
     final target = handle;
-    var text = _failedDraft ?? '';
+    var text = app.composeDraft(session.sid);
     String? error;
 
     String? send() {
@@ -1117,7 +1115,9 @@ class _TerminalPaneState extends State<TerminalPane> {
                   initialValue: text,
                   onChanged: (value) {
                     text = value;
-                    if (mounted && handle == target) _failedDraft = value;
+                    if (mounted && handle == target) {
+                      app.setComposeDraft(session.sid, value);
+                    }
                   },
                   keyboardType: TextInputType.multiline,
                   autofocus: true,
@@ -1135,9 +1135,6 @@ class _TerminalPaneState extends State<TerminalPane> {
                   child: FilledButton.icon(
                     onPressed: () {
                       final message = send();
-                      if (mounted && handle == target) {
-                        _failedDraft = message == null ? null : text;
-                      }
                       if (message == null) {
                         Navigator.pop(sheet);
                       } else {

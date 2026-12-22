@@ -192,6 +192,9 @@ class AppState extends ChangeNotifier {
   final LocalHost _localHost;
   final _backoff = ReconnectBackoff();
   final _inputs = InputTracker();
+  // Only the latest Compose edit per session, in memory. A queued draft stays
+  // hidden until its own input fails; typing again supersedes that ID.
+  final _drafts = <String, ({String text, String? pending})>{};
   final _notifications = FlutterLocalNotificationsPlugin();
   StayConnected? _stayConnected;
   StayConnected get _service => _stayConnected ??= StayConnected(
@@ -772,6 +775,10 @@ class AppState extends ChangeNotifier {
     _clearConnection();
     _flushView();
     for (final sid in _inputs.disconnect()) {
+      final draft = _drafts[sid];
+      if (draft != null && draft.pending != null) {
+        setComposeDraft(sid, draft.text);
+      }
       unconfirmed.update(sid, (count) => count + 1, ifAbsent: () => 1);
     }
     statusDetail = switch (error) {
@@ -919,8 +926,14 @@ class AppState extends ChangeNotifier {
           _persistView();
         }
       case 'ack' || 'nack':
-        final sid = _inputs.answered(text(frame['id']) ?? '');
-        if (frame['t'] == 'ack' || sid == null) return;
+        final id = text(frame['id']) ?? '';
+        final sid = _inputs.answered(id);
+        if (sid == null) return;
+        final draft = _drafts[sid];
+        if (draft != null && draft.pending == id) {
+          setComposeDraft(sid, frame['t'] == 'ack' ? '' : draft.text);
+        }
+        if (frame['t'] == 'ack') return;
         rejected[sid] = hostReason(frame['reason']);
       case 'created':
         _requests.remove(frame['id'])?.cancel();
@@ -1054,6 +1067,7 @@ class AppState extends ChangeNotifier {
     final terminal = _terminals.remove(sid);
     if (terminal != null) _retire(terminal);
     _inputs.forget(sid);
+    _drafts.remove(sid);
     unconfirmed.remove(sid);
     rejected.remove(sid);
     _sentSize.remove(sid);
@@ -1199,7 +1213,20 @@ class AppState extends ChangeNotifier {
 
   static final _loneSurrogates = RegExp(r'[\uD800-\uDFFF]', unicode: true);
 
-  bool input(String sid, String data) {
+  String composeDraft(String sid) {
+    final draft = _drafts[sid];
+    return draft != null && draft.pending == null ? draft.text : '';
+  }
+
+  void setComposeDraft(String sid, String text) {
+    if (text.isEmpty) {
+      _drafts.remove(sid);
+    } else if (sessions.containsKey(sid)) {
+      _drafts[sid] = (text: text, pending: null);
+    }
+  }
+
+  bool input(String sid, String data, {String? draft}) {
     final session = sessions[sid];
     if (_disposed ||
         locked ||
@@ -1220,6 +1247,7 @@ class AppState extends ChangeNotifier {
     }
     final id = newId();
     _inputs.sent(id, sid);
+    if (draft != null) _drafts[sid] = (text: draft, pending: id);
     // JSON preserves lone surrogates as escapes that the host cannot decode.
     request('input', {
       'sid': sid,
