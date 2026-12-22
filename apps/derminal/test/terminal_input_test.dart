@@ -91,6 +91,84 @@ Future<void> _chord(
 }
 
 void main() {
+  testWidgets(
+    'search publishes and stays visible while output arrives every 50 ms',
+    (tester) async {
+      final app = await _open(tester, search: true);
+      final handle = app.currentTerminal!;
+      handle.terminal.write('needle');
+      await tester.enterText(find.byType(TextField), 'needle');
+      for (var i = 1; i <= 60; i++) {
+        handle.terminal.write(i == 20 ? '\r\nneedle' : '\r\ntick $i');
+        await tester.pump(const Duration(milliseconds: 50));
+        if (i >= 14) {
+          expect(handle.controller.highlights, hasLength(1));
+          expect(find.text('0'), findsNothing);
+          if (i < 20) expect(find.text('1/1'), findsOneWidget);
+          if (i >= 34) expect(find.text('1/2'), findsOneWidget);
+        }
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('search refresh keeps an older hit and the user scroll offset', (
+    tester,
+  ) async {
+    final app = await _open(tester, search: true);
+    final handle = app.currentTerminal!;
+    handle.terminal.write('${'row\r\n' * 50}needle\r\n${'row\r\n' * 80}needle');
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pump(const Duration(milliseconds: 170));
+    await tester.tap(find.byTooltip('Previous match'));
+    await tester.pump();
+    expect(find.text('1/2'), findsOneWidget);
+    final before = handle.controller.highlights.single.range;
+    final scroll = tester
+        .widget<TerminalView>(find.byType(TerminalView))
+        .scrollController!;
+    scroll.jumpTo(scroll.offset - 25);
+    final offset = scroll.offset;
+    handle.terminal.write('\r\nneedle');
+    await tester.pump(const Duration(milliseconds: 550));
+    expect(find.text('1/3'), findsOneWidget);
+    expect(handle.controller.highlights.single.range, before);
+    expect(scroll.offset, offset);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('search follows rows trimmed during and between 10k scans', (
+    tester,
+  ) async {
+    final app = await _open(tester, search: true);
+    final handle = app.currentTerminal!;
+    final terminal = handle.terminal;
+    final line = '${'x' * (terminal.viewWidth - 1)}\r\n';
+    terminal.write(
+      'needle\r\n${line * 1999}needle\r\n${line * 4999}needle\r\n${line * 2998}last',
+    );
+    expect(terminal.buffer.lines.length, 10000);
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pump(const Duration(milliseconds: 140));
+    for (var frame = 0; frame < 100 && !tester.any(find.text('2/2')); frame++) {
+      terminal.write('\r\nframe $frame');
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('2/2'), findsOneWidget);
+    for (final direction in ['Previous match', 'Next match']) {
+      terminal.write('\r\ntrim again');
+      await tester.tap(find.byTooltip(direction));
+      await tester.pump();
+      final range = handle.controller.highlights.single.range!;
+      expect(terminal.buffer.getText(range), 'needle');
+      expect(
+        range.begin.y,
+        direction == 'Previous match' ? lessThan(3000) : greaterThan(6000),
+      );
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('search refreshes on new and overwritten output', (tester) async {
     final app = await _open(tester, search: true);
     final handle = app.currentTerminal!;
@@ -99,10 +177,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 170));
     expect(find.text('1/1'), findsOneWidget);
     handle.terminal.write('\r\nONE');
-    await tester.pump(const Duration(milliseconds: 170));
-    expect(find.text('2/2'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 510));
+    expect(find.text('1/2'), findsOneWidget);
     handle.terminal.write('\x1b[2J');
-    await tester.pump(const Duration(milliseconds: 170));
+    await tester.pump(const Duration(milliseconds: 510));
     expect(handle.controller.highlights, isEmpty);
     expect(find.text('0'), findsOneWidget);
   });
