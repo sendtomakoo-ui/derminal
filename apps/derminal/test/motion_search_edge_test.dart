@@ -7,6 +7,62 @@ import 'motion_terminal_test.dart' show above, startPane;
 
 void main() {
   testWidgets(
+    'phone search clears every covered row and exits on the same edge',
+    (tester) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final search = ValueNotifier(true);
+      final host = await startPane(
+        tester,
+        mobile: true,
+        search: search,
+        reduced: true,
+      );
+      final handle = host.app.currentTerminal!;
+      handle.terminal.write('${'needle\r\n' * 12}${'row\r\n' * 50}');
+      await tester.pump(Motion.viewFade);
+      final field = find.byType(TextField);
+      final view = find.byType(TerminalView);
+      final rect = tester.getRect(view);
+      final bar = find
+          .ancestor(of: field, matching: find.byType(SingleChildScrollView))
+          .first;
+      final height = tester.getSize(bar).height;
+      final row = tester
+          .state<TerminalViewState>(view)
+          .renderTerminal
+          .lineHeight;
+      final padding = tester.widget<TerminalView>(view).padding!.top;
+      final firstClear = ((height - padding) / row).ceil();
+      expect(firstClear, inInclusiveRange(3, 11));
+      await tester.enterText(field, 'needle');
+      await tester.pump(Motion.viewFade);
+      await tester.pumpAndSettle();
+      for (var i = 11; i >= 0; i--) {
+        expect(handle.controller.highlights.single.range!.begin.y, i);
+        expect(
+          tester.getTopLeft(bar).dy,
+          i < firstClear ? rect.bottom - height : rect.top,
+        );
+        if (i == 0) break;
+        await tester.tap(find.byTooltip('Previous match'));
+        await tester.pump();
+      }
+      final position = tester.getTopLeft(bar);
+      search.value = false;
+      await tester.pump();
+      await tester.pump(Motion.fade ~/ 2);
+      expect(above<Opacity>(tester, field).opacity, inExclusiveRange(0, 1));
+      expect(tester.getTopLeft(bar), position);
+      await tester.pump(Motion.fade);
+      await tester.pumpAndSettle();
+      expect(field, findsNothing);
+      expect(host.sent('resize'), isEmpty);
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets(
     'only covered hits at scroll origin override the cursor, preserving IME',
     (tester) async {
       final search = ValueNotifier(true);

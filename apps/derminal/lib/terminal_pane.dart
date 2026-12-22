@@ -68,6 +68,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   );
   final _query = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'Terminal search');
+  final _searchOverlay = GlobalKey<_PaneOverlayState>();
   // The phone key deck can reparent the viewport mid-composition.
   final _viewport = GlobalKey();
   final _view = GlobalKey<TerminalViewState>();
@@ -1380,6 +1381,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             _highlight,
             _view.currentState,
             _scroll,
+            _searchOverlay,
           ),
           child: SingleChildScrollView(
             primary: false,
@@ -1388,6 +1390,7 @@ class _TerminalPaneState extends State<TerminalPane> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _PaneOverlay(
+                  key: _searchOverlay,
                   top: top,
                   instant: widget.instantSearch,
                   child: widget.search ? _searchBar() : null,
@@ -1748,8 +1751,10 @@ class _PaneStatus extends StatelessWidget {
 // Search jumps can clamp at the first row. Use the measured strip height and
 // move only if the other edge really leaves the matched row clear.
 class _OverlayPlacement extends SingleChildLayoutDelegate {
-  _OverlayPlacement(this.top, this.hit, this.view, this.scroll)
+  _OverlayPlacement(this.top, this.hit, this.view, this.scroll, this.search)
     : super(relayout: top && hit != null ? scroll : null);
+
+  final GlobalKey<_PaneOverlayState> search;
 
   final bool top;
   final TerminalHighlight? hit;
@@ -1764,7 +1769,17 @@ class _OverlayPlacement extends SingleChildLayoutDelegate {
   @override
   Offset getPositionForChild(Size size, Size childSize) {
     final bottom = Offset(0, size.height - childSize.height);
-    if (!top) return bottom;
+    final overlay = search.currentState;
+    // The highlight is cleared on close, before the outgoing strip disappears.
+    if (overlay != null && overlay._closing) {
+      return (overlay._placedTop ?? top) ? Offset.zero : bottom;
+    }
+    final above = top && !_coversHit(childSize.height, bottom.dy);
+    if (overlay != null) overlay._placedTop = above;
+    return above ? Offset.zero : bottom;
+  }
+
+  bool _coversHit(double height, double bottom) {
     final cell = hit?.range?.begin;
     if (cell != null &&
         view != null &&
@@ -1772,11 +1787,9 @@ class _OverlayPlacement extends SingleChildLayoutDelegate {
         scroll.offset == scroll.position.minScrollExtent) {
       final render = view!.renderTerminal;
       final y = render.getOffset(cell).dy + (view!.widget.padding?.top ?? 0);
-      if (y < childSize.height && y + render.lineHeight <= bottom.dy) {
-        return bottom;
-      }
+      return y < height && y + render.lineHeight <= bottom;
     }
-    return Offset.zero;
+    return false;
   }
 
   @override
@@ -1786,6 +1799,7 @@ class _OverlayPlacement extends SingleChildLayoutDelegate {
 
 class _PaneOverlay extends StatefulWidget {
   const _PaneOverlay({
+    super.key,
     required this.top,
     required this.child,
     this.instant = false,
@@ -1805,6 +1819,8 @@ class _PaneOverlayState extends State<_PaneOverlay>
     duration: Motion.fade,
   );
   Widget? _content;
+  bool? _placedTop;
+  bool get _closing => widget.child == null && !_progress.isDismissed;
 
   @override
   void initState() {
@@ -1830,9 +1846,10 @@ class _PaneOverlayState extends State<_PaneOverlay>
 
   @override
   Widget build(BuildContext context) {
+    final top = _closing ? _placedTop ?? widget.top : widget.top;
     final shift = Motion.reduced(context)
         ? 0.0
-        : (widget.top ? -Motion.offset : Motion.offset);
+        : (top ? -Motion.offset : Motion.offset);
     return AnimatedBuilder(
       animation: _progress,
       child: _content,
