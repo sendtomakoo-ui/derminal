@@ -84,7 +84,7 @@ internal sealed class HostProtocol
         }
     }
 
-    public async Task ServeAsync(WebSocket socket, IPAddress ip, bool local, CancellationToken cancellation)
+    public async Task ServeAsync(WebSocket socket, IPAddress ip, bool local, Action authenticated, CancellationToken cancellation)
     {
         await using var client = new WireConnection(socket, ip, local, cancellation);
         if (!_clients.TryAdd(client.Id, client))
@@ -108,9 +108,9 @@ internal sealed class HostProtocol
             {
                 first = await client.ReadAsync(handshake.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is JsonException or OperationCanceledException)
+            catch (JsonException)
             {
-                Fail(client);
+                client.End(new { t = "auth_fail" });
                 return;
             }
 
@@ -127,7 +127,7 @@ internal sealed class HostProtocol
                     return;
                 }
 
-                metadata = Authenticate(client, first.RootElement, nonce);
+                metadata = Authenticate(client, first.RootElement, nonce, authenticated);
                 if (metadata is null)
                 {
                     return;
@@ -167,11 +167,11 @@ internal sealed class HostProtocol
         }
     }
 
-    private IDisposable? Authenticate(WireConnection client, JsonElement message, string? nonce)
+    private IDisposable? Authenticate(WireConnection client, JsonElement message, string? nonce, Action authenticated)
     {
         lock (_security)
         {
-            if (Blocked(client.Ip))
+            if (!client.Local && Blocked(client.Ip))
             {
                 client.End(new { t = "auth_fail" });
                 return null;
@@ -179,12 +179,14 @@ internal sealed class HostProtocol
 
             string? id = null;
             bool readOnly = false;
-            if (client.Local && message.Text("t") == "local_auth" && HostAuth.VerifyToken(_localToken, message.Text("token")))
+            string? token = client.Local && message.Text("t") == "local_auth" ? message.Text("token") : null;
+            string? suppliedMac = !client.Local && message.Text("t") == "auth" ? message.Text("mac") : null;
+            if (token is not null && HostAuth.VerifyToken(_localToken, token))
             {
                 id = "local";
             }
-            else if (!client.Local && message.Text("t") == "auth" && message.Uuid("deviceId", out Guid deviceId) &&
-                HostAuth.Decode32(message.Text("mac"), allowHex: true) is { } mac && _store.LoadDevice(deviceId) is { } device)
+            else if (suppliedMac is not null && message.Uuid("deviceId", out Guid deviceId) &&
+                HostAuth.Decode32(suppliedMac, allowHex: true) is { } mac && _store.LoadDevice(deviceId) is { } device)
             {
                 try
                 {
@@ -203,10 +205,21 @@ internal sealed class HostProtocol
 
             if (id is null)
             {
-                Fail(client);
+                if (suppliedMac is not null)
+                {
+                    _failures.Fail(client.Ip, _clock.GetUtcNow());
+                }
+
+                if (token is not null || suppliedMac is not null)
+                {
+                    _store.Audit("auth_failure", null, null, client.Ip.ToString());
+                }
+
+                client.End(new { t = "auth_fail" });
                 return null;
             }
 
+            authenticated();
             client.SnapshotPages = message.Field("clientCapabilities") is { ValueKind: JsonValueKind.Array } features &&
                 features.EnumerateArray().Any(static feature => feature.StringValue() == "snapshot_pages");
             SendAuth(client, id, readOnly);
@@ -225,25 +238,23 @@ internal sealed class HostProtocol
         }
     }
 
-    private void Fail(WireConnection client)
-    {
-        _failures.Fail(client.Ip, _clock.GetUtcNow());
-        _store.Audit("auth_failure", null, null, client.Ip.ToString());
-        client.End(new { t = "auth_fail" });
-    }
-
     private async Task PairAsync(WireConnection client, JsonElement message)
     {
         Guid requestId = Guid.NewGuid();
         PendingPair request;
         lock (_security)
         {
-            if (Blocked(client.Ip) || !_codes.Burn(message.Text("code"), _clock.GetUtcNow()) ||
-                message.Text("deviceName") is not { Length: > 0 and <= 128 } name || string.IsNullOrWhiteSpace(name) ||
+            string? code = message.Text("code");
+            bool validCode = !Blocked(client.Ip) && _codes.Burn(code, _clock.GetUtcNow());
+            if (!validCode || message.Text("deviceName") is not { Length: > 0 and <= 128 } name || string.IsNullOrWhiteSpace(name) ||
                 message.Text("platform") is not { Length: > 0 and <= 32 } platform ||
                 HostAuth.Decode32(message.Text("secret")) is not { } secret)
             {
-                _failures.Fail(client.Ip, _clock.GetUtcNow());
+                if (!validCode && code is not null)
+                {
+                    _failures.Fail(client.Ip, _clock.GetUtcNow());
+                }
+
                 _store.Audit("pair_denied", null, null, client.Ip.ToString());
                 client.End(new { t = "pair_result", ok = false });
                 return;
@@ -251,7 +262,7 @@ internal sealed class HostProtocol
 
             request = new(client.Ip.ToString(), name, platform, secret);
             _pending.Add(requestId, request);
-            Broadcast(new { t = "pair_pending", requestId, deviceName = name, platform }, localOnly: true);
+            Broadcast(new { t = "pair_pending", requestId, deviceName = name, platform, ip = request.Ip }, localOnly: true);
         }
 
         try

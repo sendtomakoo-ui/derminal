@@ -18,6 +18,7 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
         IPAddress.IsLoopback(testRemoteEndpoint.Address) ? new(testRemoteEndpoint.Address, testRemoteEndpoint.Port) :
         throw new ArgumentOutOfRangeException(nameof(testRemoteEndpoint), "The test listener must be loopback.");
     public const int RemotePort = 47821;
+    private readonly Dictionary<IPAddress, int> _handshakes = [];
 
     public WebApplication Local() => Build(IPAddress.Loopback, 0, null);
 
@@ -142,19 +143,52 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
         string path = context.Request.Path.Value ?? string.Empty;
         if (path == "/v1" && context.WebSockets.IsWebSocketRequest && context.Connection.RemoteIpAddress is { } ip)
         {
-            if (protocol.Blocked(ip))
+            if (context.Request.Headers.ContainsKey("Origin"))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            bool reserved = !local;
+            if (reserved && (protocol.Blocked(ip) || !TryReserveHandshake(ip)))
             {
                 context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
                 return;
             }
 
-            var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+            try
             {
-                DangerousEnableCompression = true,
-                DisableServerContextTakeover = true,
-            }).ConfigureAwait(false);
-            await protocol.ServeAsync(socket, ip, local, context.RequestAborted).ConfigureAwait(false);
+                var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+                {
+                    DangerousEnableCompression = true,
+                    DisableServerContextTakeover = true,
+                }).ConfigureAwait(false);
+                await protocol.ServeAsync(socket, ip, local, ReleaseHandshake, context.RequestAborted).ConfigureAwait(false);
+            }
+            finally
+            {
+                ReleaseHandshake();
+            }
+
             return;
+
+            // Release on authentication, or when the upgrade or handshake fails.
+            void ReleaseHandshake()
+            {
+                if (!reserved)
+                {
+                    return;
+                }
+
+                reserved = false;
+                lock (_handshakes)
+                {
+                    if (--_handshakes[ip] == 0)
+                    {
+                        _handshakes.Remove(ip);
+                    }
+                }
+            }
         }
 
         if (local && path.StartsWith("/hook/", StringComparison.Ordinal) && HttpMethods.IsPost(context.Request.Method) &&
@@ -210,6 +244,21 @@ internal sealed class HostServer(HostProtocol protocol, SessionManager sessions,
         }
 
         context.Response.StatusCode = StatusCodes.Status404NotFound;
+    }
+
+    private bool TryReserveHandshake(IPAddress ip)
+    {
+        lock (_handshakes)
+        {
+            int count = _handshakes.GetValueOrDefault(ip);
+            if (count >= 8)
+            {
+                return false;
+            }
+
+            _handshakes[ip] = count + 1;
+            return true;
+        }
     }
 
     private static string? Bearer(HttpContext context)

@@ -63,7 +63,9 @@ Tailscale handles connectivity across Wi-Fi and cellular networks without port f
 
 The desktop requests a single-use, 128-bit base32 code valid for five minutes. The QR code contains the endpoint, host name, TLS fingerprint and pairing code. The first attempt consumes the code even if the desktop user denies the request.
 
-The phone generates a 32-byte secret. After local approval the host stores it under DPAPI and the phone saves its pairing in secure storage. On subsequent connections the host sends a fresh nonce and the phone authenticates with HMAC-SHA256. The host compares authentication codes in constant time. Five failures from one IP address in 60 seconds block that address for five minutes.
+The phone generates a 32-byte secret. The approval prompt receives the source IP observed by the host alongside the device’s self-reported name and platform. After local approval the host stores the secret under DPAPI and the phone saves its pairing in secure storage. On subsequent connections the host sends a fresh nonce and the phone authenticates with HMAC-SHA256. The host compares authentication codes in constant time.
+
+Both listeners reject WebSocket upgrades carrying an `Origin` header with HTTP 403. The remote listener allows eight unauthenticated sockets per IP. Five wrong credentials from one remote IP in 60 seconds block that address for five minutes. Timeouts and disconnects do not count. Both limits return HTTP 429 and neither applies to the local listener.
 
 ### Access and audit
 
