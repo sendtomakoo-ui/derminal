@@ -13,9 +13,9 @@ Check the [1.3.0+8 build status](../docs/STATUS.md#verification) first. Older pa
 3. Wait for the app and host to exit. If you launched a previous build from `releases\staging`, do not delete or overwrite its folder while either program runs. If files remain locked, cancel the upgrade and check again. Do not force either process to quit or let Setup close a live session.
 4. Install in the existing location or extract the portable ZIP into a new folder. Start the new Windows app. Update Android in place with the same signing key. Keep `%LOCALAPPDATA%\DERMINAL` and the phone's app data.
 
-After installing in the default Windows location and starting DERMINAL, run `.\scripts\check-update.ps1` from the repository root in PowerShell. This read-only check compares the installed versions with `apps/derminal/pubspec.yaml` and checks the taskbar shortcut, startup entry and running host.
-
 The host keeps pairing and session metadata. It does not keep terminal output. "Resume conversation" opens an available saved conversation in a new terminal. It cannot restore the old process.
+
+With the new app running, you can run `.\scripts\check-update.ps1` from the repository root in PowerShell. This read-only check covers the default Windows installation, not the portable copy. It compares the installed versions with `apps/derminal/pubspec.yaml` and checks the taskbar shortcut, startup entry and running host.
 
 ## Windows x64
 

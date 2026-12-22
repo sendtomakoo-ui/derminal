@@ -28,6 +28,9 @@ Use the matching set in `releases/`. [Verify the hashes and signatures](../relea
 
 Earlier packages and manifests under `releases/staging/`:
 
+- `previous-1.2.3+7/` (the version installed now)
+- `previous-1.2.2+6-0087276bc0084d7b9d28b2f97cfff176/`
+- `previous-1.2.1+5-117201e23daf4196b340563072168dc4/`
 - `previous-1.2.1+4-5b0a3df928524a6798601e293b5e3ca8/`
 - `previous-1.2.0-4722bc6365a34e33b6eeac4db69fb6ec/` (1.2.0+3)
 - `previous-1.1-before-1.2-32ca506375e24c108554c8942c77bb09/` (recovered 1.1.0+2 with the icon fix and a regenerated manifest)
