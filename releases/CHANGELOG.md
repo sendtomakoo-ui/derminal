@@ -3,7 +3,7 @@
 ## 1.3.0+8 — local build, 2026-12-22
 
 - [PowerShell + Claude](INSTALL.md#new-sessions) now shows when Claude is working, waiting or asking for approval. It tracks the conversation, folder, model and token use. After Claude exits, choose "Resume conversation" on that session to reopen it in a new PowerShell terminal.
-- When you [rename a session](INSTALL.md#rename-a-session), choose where the name applies: only in DERMINAL, temporarily until the session ends, or everywhere, including in Claude.
+- When you [rename a session](INSTALL.md#rename-a-session), choose where the name applies: only in DERMINAL, temporarily until the session ends, or everywhere, including in Claude. On upgrade from 1.2.3, DERMINAL keeps custom names from each conversation's most recent card as "Only in DERMINAL".
 - Search finds text across wrapped lines and updates as output arrives. It keeps your selected match and scroll position while the match is still available.
 - On Windows, press Ctrl+K, use the arrow keys to choose a command and press Enter. "Save output to file…" now includes the main screen and, if active, the alternate screen.
 - On Android, [App lock](INSTALL.md#android) accepts your screen lock or biometrics and asks Android to block screenshots. You can filter disconnected sessions separately from exited ones.
@@ -18,6 +18,9 @@
 - Escape or Enter can dismiss a dialog without waiting for the exit animation, even if you opened it with a click. Menus can still animate when they open or close with Escape. Tooltips keep their standard fade.
 - On Windows, typing goes to the remaining terminal as soon as you close the focused split pane. Switching tabs or panes keeps your place in the output. Windows brings the selected tab into view and selects a neighbor when you close it.
 - At the top of the terminal history, the search bar moves below a match if there is room. On Android, the search field keeps focus when the terminal keyboard opens or closes.
+- DERMINAL blocks a second resume of the same conversation while a slow PowerShell profile loads. If the launch fails before Claude confirms the resume, the old session card stays in the list.
+- New terminals no longer inherit a Windows launcher's setting to ignore Ctrl+C. With control and no text selected, Ctrl+C sends an interrupt.
+- DERMINAL can draw adjacent ASCII characters together when their styles match and each fits its grid cell. It still draws other text one cell at a time.
 - Mouse clicks reach the right row in full-screen programs. Ctrl+A reaches the terminal. Shift+Enter and Alt+Enter send a new line. Windows no longer sends typed text twice when it also receives a hardware key event.
 - On Android, "Compose text" restores the latest rejected or unconfirmed draft for that session. [Check the terminal before resending](INSTALL.md#paste-limits). The input may already have arrived.
 - Different error messages now appear in turn instead of replacing each other.
