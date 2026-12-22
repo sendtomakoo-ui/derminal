@@ -16,7 +16,7 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    public async Task RunAsync(SessionManager sessions, Action<ClaudeAccount> report, CancellationToken cancellation)
+    public async Task RunAsync(SessionManager sessions, Func<bool> connected, Action<ClaudeAccount> report, CancellationToken cancellation)
     {
         // All three callbacks run under the session lock. Only the refresh flag crosses threads.
         var running = new HashSet<Guid>();
@@ -42,20 +42,31 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
         try
         {
             await Task.Yield();
-            string? cli = executable ?? ClaudeCommand.Find();
-            if (cli is not null)
-            {
-                log.Write($"claude_resolved {cli}");
-            }
-
-            string? command = cli is null ? null : await CommandAsync(cli, "auth status --help", StatusCommand, cancellation).ConfigureAwait(false);
+            string? cli = null;
+            string? command = null;
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             var due = DateTimeOffset.MinValue;
             do
             {
+                if (!connected())
+                {
+                    due = DateTimeOffset.MinValue;
+                    continue;
+                }
+
                 if (Interlocked.Exchange(ref refresh, 0) == 0 && _clock.GetUtcNow() < due)
                 {
                     continue;
+                }
+
+                if (cli is null && (cli = executable ?? ClaudeCommand.Find()) is not null)
+                {
+                    log.Write($"claude_resolved {cli}");
+                }
+
+                if (cli is not null)
+                {
+                    command ??= await CommandAsync(cli, "auth status --help", StatusCommand, cancellation).ConfigureAwait(false);
                 }
 
                 var account = cli is null || command is null ? null : await CommandAsync(cli, command, ParseStatus, cancellation).ConfigureAwait(false);

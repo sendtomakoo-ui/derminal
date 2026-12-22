@@ -66,7 +66,7 @@ internal static class Program
             log.Write("host_started");
             remote = server.RemoteLoopAsync(certificate, stop.Token);
             maintenance = RefreshLoopAsync(sessions, log, stop.Token);
-            account = new ClaudeAuth(log).RunAsync(sessions, protocol.UpdateAccount, stop.Token);
+            account = new ClaudeAuth(log).RunAsync(sessions, protocol.HasAuthenticatedClients, protocol.UpdateAccount, stop.Token);
             await Task.Delay(Timeout.InfiniteTimeSpan, stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)

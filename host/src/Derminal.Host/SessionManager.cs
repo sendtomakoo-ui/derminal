@@ -193,7 +193,7 @@ internal sealed class SessionManager
             var item = new SessionItem(sid, claudeId, title ?? previous?.Title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
                 directory, group ?? previous?.Group ?? string.Empty, previous?.Pinned ?? false, kind,
                 powerShell ? "running" : "starting", now, now, null, null, null, client.DeviceId, previous?.Cols ?? 120, previous?.Rows ?? 30, 0);
-            var terminal = new Terminal(settings.ScrollbackBytes, powerShell);
+            var terminal = new Terminal(settings.ScrollbackBytes, powerShell) { ControllerName = ControllerName(client) };
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
 
             try
@@ -344,6 +344,7 @@ internal sealed class SessionManager
             }
 
             _store.Audit("control_taken", client.DeviceId, sid, client.Ip);
+            terminal.ControllerName = ControllerName(client);
             Save(_items[sid] with { Controller = client.DeviceId });
             return null;
         }
@@ -570,11 +571,15 @@ internal sealed class SessionManager
         }
     }
 
+    private string? ControllerName(ClientIdentity client) =>
+        !client.Local && Guid.TryParse(client.DeviceId, out var id) ? _store.DeviceName(id) : null;
+
     private SessionItem WithTerminalState(SessionItem item) => _terminals.TryGetValue(item.Sid, out var terminal)
         ? item with
         {
             Offset = terminal.Output.Range.End,
             ControllerConnectionId = item.Controller is null ? null : terminal.Control.Owner,
+            ControllerName = item.Controller is null ? null : terminal.ControllerName,
             Activity = HookStatus.IsLive(item.Status) ? terminal.Activity : null,
         }
         : item;
@@ -624,6 +629,7 @@ internal sealed class SessionManager
         public Task Watch { get; set; } = Task.CompletedTask;
         public ByteRing Output { get; } = new(capacity);
         public ControlLease Control { get; } = new();
+        public string? ControllerName { get; set; }
         public byte[] HookToken { get; } = powerShell ? [] : HostAuth.NewToken();
         public string Activity { get; set; } = powerShell ? "unknown" : "claude";
         public TranscriptFile? Transcript { get; set; }

@@ -41,7 +41,7 @@ Each session keeps its terminal output in a bounded ring buffer. The `scrollback
 
 ### Account and theme
 
-`ClaudeAuth` runs outside the protocol loop. At startup it logs the resolved CLI path, not arguments or output. It probes `claude auth status --help` once, prefers JSON for supported checks and kills the process tree on a five-second timeout. It retains only login state and method for 10 seconds. A `claude` → `powershell` activity transition requests an early refresh, even without connected clients. When the CLI cannot report status, Windows supplies only the size of `ANTHROPIC_API_KEY`, not its value. Clients get the current state after authentication and updates only on changes.
+`ClaudeAuth` runs outside the protocol loop and skips checks while no authenticated client is connected. It logs the resolved CLI path, not arguments or output. It retries `claude auth status --help` until successful, prefers JSON for supported checks and kills the process tree on a five-second timeout. It caches login state and method for 10 seconds. A client connecting after inactivity or a `claude` → `powershell` activity transition requests an early refresh. When the CLI cannot report status, Windows supplies only the size of `ANTHROPIC_API_KEY`, not its value. Clients get the current state after authentication and updates only on changes.
 
 SQLite stores one shared theme object (up to 64 KiB of UTF-8 JSON). Any authenticated client can read it. The host checks write access, commits the replacement in a transaction, then notifies every other authenticated connection. No terminal lease is required.
 

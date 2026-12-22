@@ -10,7 +10,7 @@ namespace Derminal.Host;
 
 internal sealed class HostProtocol
 {
-    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied"];
+    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "audit_paging"];
     private readonly HostStore _store;
     private readonly SessionManager _sessions;
     private readonly HostLog _log;
@@ -44,6 +44,8 @@ internal sealed class HostProtocol
             }
         };
     }
+
+    public bool HasAuthenticatedClients() => _clients.Values.Any(static client => client.Identity is { Active: true });
 
     public void UpdateAccount(ClaudeAccount account)
     {
@@ -367,7 +369,7 @@ internal sealed class HostProtocol
                 MaybeError(client, _sessions.SetMetadata(identity, sid, type, message.Field("value")));
                 break;
             case "close" when sid != Guid.Empty && message.Boolean("force", out bool force):
-                MaybeError(client, await _sessions.CloseAsync(identity, sid, force).ConfigureAwait(false));
+                _ = CloseSessionAsync(client, identity, sid, force);
                 break;
             case "pair_offer":
                 Offer(client);
@@ -403,7 +405,17 @@ internal sealed class HostProtocol
                 break;
             case "audit":
                 int limit = message.Integer("limit", out int requested) ? Math.Clamp(requested, 1, 500) : 100;
-                client.Send(new { t = "audit", items = _store.AuditLog(limit) });
+                var cursor = message.Field("before");
+                long? before = cursor.ValueKind == JsonValueKind.Number && cursor.TryGetInt64(out long beforeId) ? beforeId : null;
+                if (cursor.ValueKind != JsonValueKind.Undefined && before is null)
+                {
+                    Error(client, "invalid_request");
+                    break;
+                }
+
+                var items = _store.AuditLog(limit + 1, before);
+                bool? more = items.Length > limit ? true : null;
+                client.Send(new { t = "audit", items = items.Take(limit), before, more });
                 break;
             case "ping" when message.Field("ts").ValueKind != JsonValueKind.Undefined:
                 client.Send(new { t = "pong", ts = message.Field("ts") });
@@ -411,6 +423,20 @@ internal sealed class HostProtocol
             default:
                 Error(client, "invalid_request");
                 break;
+        }
+    }
+
+    private async Task CloseSessionAsync(WireConnection client, ClientIdentity identity, Guid sid, bool force)
+    {
+        try
+        {
+            MaybeError(client, await _sessions.CloseAsync(identity, sid, force).ConfigureAwait(false));
+        }
+        catch (Exception ex)
+        {
+            // This task outlives dispatch and sometimes the socket. Observe failures here.
+            _log.Write("session_close_failed", ex);
+            Error(client, "host_error");
         }
     }
 
