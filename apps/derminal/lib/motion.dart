@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum MotionPreference {
@@ -21,6 +22,10 @@ class Motion extends InheritedWidget {
     MotionPreference.reduced => true,
     _ => MediaQuery.disableAnimationsOf(context),
   };
+
+  /// Shortcuts, and Enter or Space on a focused button, never animate.
+  static bool get fromKeyboard =>
+      HardwareKeyboard.instance.logicalKeysPressed.isNotEmpty;
 
   @override
   bool updateShouldNotify(Motion oldWidget) =>
@@ -57,6 +62,7 @@ class Motion extends InheritedWidget {
     duration: dialog,
     reverseDuration: dialogExit,
     curve: out,
+    reverseCurve: FlippedCurve(out),
   );
   static const panelStyle = AnimationStyle(duration: panel, curve: drawer);
   static const snackbarStyle = AnimationStyle(
@@ -65,3 +71,27 @@ class Motion extends InheritedWidget {
   );
   static const sheetStyle = AnimationStyle(duration: page, curve: drawer);
 }
+
+/// Every dialog except the command palette. Reduced motion keeps only the fade.
+Future<T?> appDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) => showDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  animationStyle: Motion.fromKeyboard
+      ? AnimationStyle.noAnimation
+      : Motion.dialogStyle,
+  builder: (dialog) => ScaleTransition(
+    scale: Motion.reduced(dialog)
+        ? kAlwaysCompleteAnimation
+        : ModalRoute.of(dialog)!.animation!.drive(
+            Tween(
+              begin: Motion.dialogScale,
+              end: 1.0,
+            ).chain(CurveTween(curve: Motion.out)),
+          ),
+    child: Builder(builder: builder),
+  ),
+);
