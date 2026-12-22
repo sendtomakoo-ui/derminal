@@ -190,21 +190,50 @@ Future<T?> appDialog<T>({
   required BuildContext context,
   required WidgetBuilder builder,
   bool barrierDismissible = true,
-}) => showDialog<T>(
-  context: context,
-  barrierDismissible: barrierDismissible,
-  animationStyle: Motion.fromKeyboard
-      ? AnimationStyle.noAnimation
-      : Motion.dialogStyle,
-  builder: (dialog) => ScaleTransition(
-    scale: Motion.reduced(dialog)
-        ? kAlwaysCompleteAnimation
-        : ModalRoute.of(dialog)!.animation!.drive(
-            Tween(
-              begin: Motion.dialogScale,
-              end: 1.0,
-            ).chain(CurveTween(curve: Motion.out)),
-          ),
-    child: Builder(builder: builder),
-  ),
-);
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  return navigator.push<T>(
+    _AppDialogRoute<T>(
+      context: context,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierDismissible: barrierDismissible,
+      builder: (dialog) => ScaleTransition(
+        scale: Motion.reduced(dialog)
+            ? kAlwaysCompleteAnimation
+            : ModalRoute.of(dialog)!.animation!.drive(
+                Tween(
+                  begin: Motion.dialogScale,
+                  end: 1.0,
+                ).chain(CurveTween(curve: Motion.out)),
+              ),
+        child: Builder(builder: builder),
+      ),
+    ),
+  );
+}
+
+class _AppDialogRoute<T> extends DialogRoute<T> {
+  _AppDialogRoute({
+    required super.context,
+    required super.themes,
+    required super.barrierDismissible,
+    required super.builder,
+  }) : super(
+         animationStyle: Motion.fromKeyboard
+             ? AnimationStyle.noAnimation
+             : Motion.dialogStyle,
+         traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+         barrierColor:
+             DialogTheme.of(context).barrierColor ??
+             Theme.of(context).colorScheme.scrim.withValues(alpha: .32),
+       );
+
+  // DialogRoute takes both durations from the entry style at push time.
+  @override
+  bool didPop(T? result) {
+    controller?.reverseDuration = Motion.fromKeyboard
+        ? Duration.zero
+        : Motion.dialogExit;
+    return super.didPop(result);
+  }
+}
