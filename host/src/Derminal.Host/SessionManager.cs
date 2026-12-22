@@ -239,9 +239,11 @@ internal sealed class SessionManager
                 {
                     string name = $@"Local\DERMINAL-{sid:N}";
                     returned = new EventWaitHandle(false, EventResetMode.ManualReset, name);
-                    launch.CommandLine = launch.CommandLine[..^1].Insert(index + prefix.Length, "try { ") +
-                        $" }} finally {{ try {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
-                        "[void]$e.Set(); $e.Dispose() } } catch {} }\"";
+                    terminal.ResumeStarted = new EventWaitHandle(false, EventResetMode.ManualReset, name + "-start");
+                    static string Signal(string target) =>
+                        $"try {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{target}'); [void]$e.Set(); $e.Dispose() }} }} catch {{}}";
+                    launch.CommandLine = launch.CommandLine[..^1].Insert(index + prefix.Length, $"try {{ {Signal(name + "-start")}; ") +
+                        $" }} finally {{ {Signal(name)} }}\"";
                 }
 
                 string environment = ClaudeCommand.EnvironmentBlock(sid, _hookPort, hooks ? terminal.HookToken : null, cli);
@@ -256,6 +258,7 @@ internal sealed class SessionManager
             catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or COMException or InvalidOperationException)
             {
                 returned?.Dispose();
+                terminal.ResumeStarted?.Dispose();
                 _store.Remove(sid);
                 CryptographicOperations.ZeroMemory(terminal.HookToken);
                 _log.Write("claude_launch_failed", ex);
@@ -722,8 +725,10 @@ internal sealed class SessionManager
     {
         if (powerShell)
         {
+            using var started = terminal.ResumeStarted;
             void Update(string activity, bool finished = false)
             {
+                bool hooklessResume = activity == "claude" && terminal.HookToken.Length == 0 && started?.WaitOne(0) == true;
                 lock (_gate)
                 {
                     if (!_stopping && !terminal.Closing && !terminal.Pty.Exited.IsCompleted && _items.TryGetValue(sid, out var item))
@@ -733,7 +738,7 @@ internal sealed class SessionManager
                             return; // SessionEnd already released it; a new conversation may be running.
                         }
 
-                        if (activity == "claude" && terminal.Resuming && terminal.HookToken.Length == 0 && terminal.ActiveClaudeId is Guid resumed)
+                        if (hooklessResume && terminal.Resuming && terminal.ActiveClaudeId is Guid resumed)
                         {
                             RemoveInactiveCards(resumed);
                         }
@@ -941,6 +946,7 @@ internal sealed class SessionManager
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
         public bool Resuming { get; set; }
+        public EventWaitHandle? ResumeStarted { get; set; }
         public int Approval { get; set; }
         public string Activity { get; set; } = powerShell ? "unknown" : "claude";
         public TranscriptFile? Transcript { get; set; }

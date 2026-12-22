@@ -50,11 +50,24 @@ public sealed class ResumeCardTests : IDisposable
         string shim = Path.Combine(_root.FullName, "launch.cmd");
         File.WriteAllText(shim, "@\"%~dp0claude.exe\" /d /q /k\r\n");
         var launch = ClaudeCommand.PowerShellArguments(shim, resume: _id);
-        launch.CommandLine = launch.CommandLine.Replace("-NoLogo -NoExit -Command \"",
-            "-NoProfile -NoExit -Command \"$env:DERMINAL_HOOK_TOKEN = $null; while (!(Test-Path go)) { Start-Sleep -Milliseconds 25 }; ", StringComparison.Ordinal);
+        string profile = Path.Combine(_root.FullName, "profile.ps1");
+        File.WriteAllText(profile, """
+            param($Command)
+            $env:DERMINAL_HOOK_TOKEN = $null
+            while (!(Test-Path go)) { Start-Sleep -Milliseconds 25 }
+            & .\claude.exe /d /q /k
+            while (!(Test-Path resume)) { Start-Sleep -Milliseconds 25 }
+            & ([scriptblock]::Create($Command))
+            """);
+        launch.CommandLine = launch.CommandLine.Replace("-NoLogo -NoExit", $"-NoProfile -NoExit -File \"{profile}\"", StringComparison.Ordinal);
         var sessions = new SessionManager(_store, new HostLog(_root.FullName), launch, new ClaudeDiscovery(_root.FullName));
-        var seen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        sessions.Changed += item => { if (item.Activity == "claude") seen.TrySetResult(); };
+        var updates = System.Threading.Channels.Channel.CreateUnbounded<string>();
+        sessions.Changed += item => updates.Writer.TryWrite(item.Activity ?? "unknown");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        async Task WaitFor(string activity)
+        {
+            while (await updates.Reader.ReadAsync(timeout.Token) != activity) { }
+        }
         try
         {
             var (sid, error) = sessions.Create(_client, _root.FullName, _id, null, null, powerShell: true);
@@ -65,7 +78,13 @@ public sealed class ResumeCardTests : IDisposable
             var terminal = ((System.Collections.IDictionary)field.GetValue(sessions)!)[sid]!;
             terminal.GetType().GetField("<HookToken>k__BackingField", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(terminal, Array.Empty<byte>());
             File.WriteAllText(Path.Combine(_root.FullName, "go"), "");
-            await seen.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await WaitFor("claude");
+            Assert.Contains(sessions.List(), item => item.Sid == _old);
+            Assert.Null(await sessions.InputAsync(_client, sid, Guid.NewGuid(), "exit 0\r"u8.ToArray()));
+            await WaitFor("powershell");
+            Assert.Equal("session_live", sessions.Create(_client, _root.FullName, _id, null, null).Error);
+            File.WriteAllText(Path.Combine(_root.FullName, "resume"), "");
+            await WaitFor("claude");
             Assert.Equal(sid, Assert.Single(sessions.List()).Sid);
         }
         finally
