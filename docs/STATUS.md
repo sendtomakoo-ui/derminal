@@ -8,7 +8,7 @@
 - Terminal search follows new output and finds text across wrapped lines. Windows keeps scroll positions across tabs and splits. Each device keeps its own text size.
 - Android App lock accepts the phone's screen lock or biometrics and requests screenshot protection.
 - Sessions can be renamed only in DERMINAL, temporarily or everywhere, including in Claude.
-- New motion and surfaces follow the [motion spec](MOTION.md). Each device can follow the system setting or use full or reduced motion.
+- Choose full or reduced [motion](MOTION.md) on each device, or follow the system setting. Reduced motion skips slides and zooms but keeps some fades.
 - Pairing shows the source IP. Session details identify the phone in control. Windows pages through up to 10,000 audit events.
 
 See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.md) and [protocol v1](PROTOCOL.md).
@@ -47,6 +47,8 @@ Do not use the older 1.1 build without the icon fix. Never overwrite a staging f
 2. With zero live sessions, choose "Stop host" in the tray and confirm, then "Quit app only". Closing the window just hides it. Wait for both processes to exit. Do not force them to quit.
 3. Follow the [update instructions](../releases/INSTALL.md). Keep `%LOCALAPPDATA%\DERMINAL` for pairings and session metadata. Install the APK over the existing app. See [remote access](../releases/REMOTE-ACCESS.md) for pairing.
 
+Update Windows and the phone before changing synced themes. Version 1.2.3 can overwrite a device's terminal text size.
+
 Stopping the host loses terminal output. Resuming a saved conversation starts a new process. It does not restore a terminal or attach to an external one.
 
 ## Android signing continuity
@@ -68,8 +70,9 @@ Compare the APK signer's public certificate SHA-256 digest with this fingerprint
 
 - The Windows installer is unsigned. SmartScreen can warn.
 - Someone already on your tailnet could hold all 64 remote host connections open.
-- A paired read-only phone can list saved Claude conversations across all folders, not just approved ones. The host checks the 128 newest inactive conversation files.
-- Two parts of the motion spec are not built. Tooltips keep the standard fade, and landscape editing on the phone switches without a fade.
+- A paired read-only phone can see saved conversation names across all folders, not just approved ones. The host checks the 128 newest inactive conversation files.
+- Tooltips keep their standard fade. Menus can still animate when they open or when you close them with Escape.
+- One input can contain up to 64 KiB, including terminal controls. Check the terminal before resending an unconfirmed draft. It may already have arrived.
 - With a slow PowerShell profile, resuming the same conversation twice within a few seconds could open it twice.
 - PowerShell + Claude cannot resume in a network folder when `claude` is a `.cmd` or `.bat` file. DERMINAL asks for a local folder instead of failing silently.
 
@@ -78,5 +81,5 @@ Compare the APK signer's public certificate SHA-256 digest with this fingerprint
 - A real 1.3.0 install, upgrade or uninstall, including the prompts.
 - Real Claude conversations, including whether an open Claude window picks up a new name before you resume it.
 - A real Tailscale connection.
-- A real phone, including screen lock, screenshot blocking and frame times.
-- Windows IME, the emoji panel and voice typing.
+- A real phone, including gestures, the status bar, screen lock, screenshot blocking and frame times.
+- The Windows system tray, IME, emoji panel and voice typing.

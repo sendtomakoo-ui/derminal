@@ -7,16 +7,20 @@
 - Search finds text across wrapped lines and updates as output arrives. It keeps your selected match and scroll position while the match is still available.
 - On Windows, press Ctrl+K, use the arrow keys to choose a command and press Enter. "Save output to file…" now includes the main screen and, if active, the alternate screen.
 - On Android, [App lock](INSTALL.md#android) accepts your screen lock or biometrics and asks Android to block screenshots. You can filter disconnected sessions separately from exited ones.
-- Each device keeps its own terminal text size even when you sync themes. DERMINAL asks before discarding unsaved theme or keyboard changes and before closing any live session.
+- Each device keeps its own terminal text size when you sync themes. [Update Windows and the phone](INSTALL.md#update-to-130) before changing a synced theme. Version 1.2.3 can overwrite the local size.
+- DERMINAL asks before discarding unsaved theme or keyboard changes and before closing any live session.
 - Pairing requests show the phone's IP address. Session details name the phone in control. On Windows, choose "Load older events" to see more of the audit log.
-- DERMINAL has a new look with smooth motion on Windows and Android. The terminal sits in its own card. Panels, tabs, menus, dialogs and phone pages move from where they belong, and the terminal rewraps once when a panel stops moving. Anything you start from the keyboard is still instant.
-- In Settings, set "Motion" to "Follow system", "Full" or "Reduced" on each device. "Reduced" removes movement and keeps most fades.
+- The terminal sits in its own card. On Windows, the terminal waits until a panel finishes sliding before it rewraps the output.
+- In Settings, open "Appearance" and set "Motion" to "Follow system", "Full" or "Reduced" on each device. "Reduced" skips slides and zooms but keeps some fades.
 
 ### Fixes
 
-- Switching tabs or split panes keeps your place in the output. Windows brings the selected tab into view and selects a neighbor when you close it.
+- Escape or Enter can dismiss a dialog without waiting for the exit animation, even if you opened it with a click. Menus can still animate when they open or close with Escape. Tooltips keep their standard fade.
+- On Windows, typing goes to the remaining terminal as soon as you close the focused split pane. Switching tabs or panes keeps your place in the output. Windows brings the selected tab into view and selects a neighbor when you close it.
+- At the top of the terminal history, the search bar moves below a match if there is room. On Android, the search field keeps focus when the terminal keyboard opens or closes.
 - Mouse clicks reach the right row in full-screen programs. Ctrl+A reaches the terminal. Shift+Enter and Alt+Enter send a new line. Windows no longer sends typed text twice when it also receives a hardware key event.
-- On Android, "Compose text" keeps your draft if it cannot send it. Different error messages now appear in turn instead of replacing each other.
+- On Android, "Compose text" restores the latest rejected or unconfirmed draft for that session. [Check the terminal before resending](INSTALL.md#paste-limits). The input may already have arrived.
+- Different error messages now appear in turn instead of replacing each other.
 - Windows recovers from stale host connection details. The host checks Claude sign-in only while a client is connected.
 - A slow terminal no longer forces every other terminal to replay its output. Replay avoids starting in the middle of a UTF-8 character.
 - The host checks remote folders before opening them. Timed-out connections no longer count as failed sign-ins. Failed sign-ins and denied pairings can occupy at most 1,000 of the 10,000 audit entries.
