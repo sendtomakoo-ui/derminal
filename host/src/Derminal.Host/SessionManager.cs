@@ -100,8 +100,11 @@ internal sealed class SessionManager
     }
 
     // A DERMINAL-only name always wins. A name shared with Claude only fills in once Claude's own is out of reach.
+    private static string? ChosenName((string? Title, bool Local) stored, ResumableSession? found) =>
+        stored.Local || found is not { Chosen: true } ? stored.Title : found.Title;
+
     private static ResumableSession Named(ResumableSession item, Dictionary<Guid, (string Title, bool Local)> names) =>
-        names.TryGetValue(item.ClaudeSessionId, out var name) && (name.Local || !item.Chosen) ? item with { Title = name.Title } : item;
+        item with { Title = ChosenName(names.GetValueOrDefault(item.ClaudeSessionId), item) ?? item.Title };
 
     public bool TryGetRing(Guid sid, out ByteRing? ring)
     {
@@ -203,13 +206,16 @@ internal sealed class SessionManager
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
             string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
+            bool chosenTitle = title is not null;
             if (title is null && resume is Guid saved)
             {
-                // A folder name was never chosen, so the conversation's own name beats it.
-                var names = _store.Names();
-                title = (names.TryGetValue(saved, out var name) && name.Local ? name.Title : null) ??
-                    (previous is null || previous.Title == Path.GetFileName(previous.Cwd) ? null : previous.Title) ??
-                    (_discovery.Find(saved) is { } found ? Named(found, names).Title : null);
+                var stored = _store.Names().GetValueOrDefault(saved);
+                var found = stored.Local ? null : _discovery.Find(saved);
+                // A shell's first folder can differ from the cwd reported by SessionStart.
+                bool automatic = previous is null || previous.Title == Path.GetFileName(previous.Cwd) ||
+                    (previous.Kind == "powershell" && previous.Title == Path.GetFileName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+                title = ChosenName(stored, found) ?? (automatic ? null : previous?.Title) ?? found?.Title;
+                chosenTitle = stored.Local;
             }
 
             var item = new SessionItem(sid, claudeId, title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
@@ -219,12 +225,28 @@ internal sealed class SessionManager
             {
                 ControllerName = ControllerName(client),
                 ActiveClaudeId = resume ?? claudeId,
+                Resuming = powerShell && resume is not null,
+                ChosenTitle = chosenTitle,
             };
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
 
+            EventWaitHandle? returned = null;
             try
             {
                 var launch = command ?? ClaudeCommand.Arguments(executable, claudeId!.Value, resume is not null, HostFiles.HooksFile);
+                // A childless shell can still be loading its profile. Signal when the initial command
+                // actually returns, even if Claude never starts or exits between two process polls.
+                const string prefix = "-Command \"";
+                int index = launch.CommandLine.IndexOf(prefix, StringComparison.Ordinal);
+                if (terminal.Resuming && index >= 0)
+                {
+                    string name = $@"Local\DERMINAL-{sid:N}";
+                    returned = new EventWaitHandle(false, EventResetMode.ManualReset, name);
+                    launch.CommandLine = launch.CommandLine[..^1].Insert(index + prefix.Length, "try { ") +
+                        $" }} finally {{ try {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{name}'); " +
+                        "[void]$e.Set(); $e.Dispose() } } catch {} }\"";
+                }
+
                 string environment = ClaudeCommand.EnvironmentBlock(sid, _hookPort, hooks ? terminal.HookToken : null, cli);
                 _store.Save(item);
                 terminal.Pty = ConPty.Start(launch.Executable, launch.CommandLine, directory, environment, (short)item.Cols, (short)item.Rows,
@@ -236,6 +258,7 @@ internal sealed class SessionManager
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException or COMException or InvalidOperationException)
             {
+                returned?.Dispose();
                 _store.Remove(sid);
                 CryptographicOperations.ZeroMemory(terminal.HookToken);
                 _log.Write("claude_launch_failed", ex);
@@ -246,17 +269,23 @@ internal sealed class SessionManager
             _terminals.Add(sid, terminal);
             _store.Audit("control_taken", client.DeviceId, sid, client.Ip);
             Changed?.Invoke(WithTerminalState(item));
-            if (previous is not null)
+            // PowerShell can survive a failed resume. Keep the old output until Claude starts.
+            if (!powerShell && previous?.ClaudeSessionId is Guid resumed)
             {
-                // A shell can retain the last conversation ID after Claude exits. Keep that shell.
-                foreach (var old in _items.Values.Where(i => i.ClaudeSessionId == resume && !HookStatus.IsLive(i.Status)).ToArray())
-                {
-                    Remove(old.Sid);
-                }
+                RemoveInactiveCards(resumed);
             }
 
-            terminal.Watch = ObserveExitAsync(sid, terminal, powerShell);
+            terminal.Watch = ObserveExitAsync(sid, terminal, powerShell, returned);
             return (sid, null);
+        }
+    }
+
+    private void RemoveInactiveCards(Guid conversation)
+    {
+        // A live shell may retain the last conversation ID even after Claude exits.
+        foreach (var old in _items.Values.Where(i => i.ClaudeSessionId == conversation && !HookStatus.IsLive(i.Status)).ToArray())
+        {
+            Remove(old.Sid);
         }
     }
 
@@ -271,20 +300,47 @@ internal sealed class SessionManager
 
     public void Hook(Guid sid, string @event, JsonElement payload)
     {
+        if (!payload.Uuid("session_id", out Guid claudeId))
+        {
+            return;
+        }
+
+        string? source = @event == "SessionStart" ? payload.Text("source") : null;
+        var found = source is "startup" or "clear" or "resume" ? _discovery.Find(claudeId) : null;
         lock (_gate)
         {
             if (!_terminals.TryGetValue(sid, out var terminal) || !_items.TryGetValue(sid, out var item) ||
-                !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
-                !payload.Uuid("session_id", out Guid claudeId))
+                !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted)
             {
                 return;
             }
 
             if (@event == "SessionStart")
             {
-                if (payload.Text("source") == "compact")
+                if (source == "compact")
                 {
                     return;
+                }
+
+                if (claudeId != terminal.ActiveClaudeId)
+                {
+                    terminal.Resuming = false;
+                    var stored = _store.Names().GetValueOrDefault(claudeId);
+                    string? chosen = ChosenName(stored, found);
+                    if (terminal.ChosenTitle && source is "startup" or "clear" && chosen is null)
+                    {
+                        _store.SaveName(claudeId, item.Title, local: true);
+                    }
+                    else if (source == "resume" || chosen is not null)
+                    {
+                        terminal.ChosenTitle = stored.Local;
+                        item = item with { Title = chosen ?? found?.Title ?? Path.GetFileName(item.Cwd) };
+                    }
+                }
+
+                if (terminal.Resuming && item.ClaudeSessionId is null)
+                {
+                    RemoveInactiveCards(claudeId);
                 }
 
                 terminal.ActiveClaudeId = claudeId;
@@ -309,6 +365,7 @@ internal sealed class SessionManager
                 // Managed sessions also send SessionEnd on /clear; only process exit ends them.
                 if (item.Kind == "powershell")
                 {
+                    terminal.Resuming = false;
                     terminal.ActiveClaudeId = null;
                     Save(item with { Status = "running", LastActivityAt = DateTimeOffset.UtcNow });
                 }
@@ -472,6 +529,11 @@ internal sealed class SessionManager
 
     public string? SetMetadata(ClientIdentity client, Guid sid, string action, JsonElement value)
     {
+        if (action == "rename")
+        {
+            return Rename(client, sid, value.StringValue(), "derminal");
+        }
+
         lock (_gate)
         {
             if (!client.CanWrite)
@@ -486,7 +548,6 @@ internal sealed class SessionManager
 
             SessionItem? updated = action switch
             {
-                "rename" when value.StringValue() is { Length: > 0 and <= 256 } title && !string.IsNullOrWhiteSpace(title) => item with { Title = title },
                 "set_group" when value.StringValue() is { Length: <= 128 } group => item with { Group = group },
                 "pin" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => item with { Pinned = value.GetBoolean() },
                 _ => null,
@@ -496,15 +557,7 @@ internal sealed class SessionManager
                 return "invalid_value";
             }
 
-            if (action == "rename")
-            {
-                SaveTitle(updated);
-            }
-            else
-            {
-                Save(updated);
-            }
-
+            Save(updated);
             return null;
         }
     }
@@ -664,22 +717,34 @@ internal sealed class SessionManager
         })).ConfigureAwait(false);
     }
 
-    private async Task ObserveExitAsync(Guid sid, Terminal terminal, bool powerShell)
+    private async Task ObserveExitAsync(Guid sid, Terminal terminal, bool powerShell, EventWaitHandle? returned)
     {
         if (powerShell)
         {
-            await ClaudeMonitor.WatchAsync(terminal.Pty, _discovery, _log, activity =>
+            void Update(string activity, bool finished = false)
             {
                 lock (_gate)
                 {
                     if (!_stopping && !terminal.Closing && !terminal.Pty.Exited.IsCompleted && _items.TryGetValue(sid, out var item))
                     {
-                        // A failed resume can return to the shell before the first poll, without a start hook.
-                        bool returnedToShell = activity == "powershell" && (terminal.Activity == "claude" || item.ClaudeSessionId is null);
+                        if (finished && !terminal.Resuming)
+                        {
+                            return; // SessionEnd already released it; a new conversation may be running.
+                        }
+
+                        if (activity == "claude" && terminal.Resuming && terminal.HookToken.Length == 0 && terminal.ActiveClaudeId is Guid resumed)
+                        {
+                            RemoveInactiveCards(resumed);
+                        }
+
+                        // A profile can run its own Claude probe before our resume command starts.
+                        bool returnedToShell = finished || (activity == "powershell" && terminal.Activity == "claude" &&
+                            (!terminal.Resuming || item.ClaudeSessionId == terminal.ActiveClaudeId));
                         terminal.Activity = activity;
                         if (returnedToShell)
                         {
                             // SessionEnd may be missing after a crash or an interrupted hook.
+                            terminal.Resuming = false;
                             terminal.ActiveClaudeId = null;
                             if (item.Status is "working" or "waiting" or "approval")
                             {
@@ -691,7 +756,23 @@ internal sealed class SessionManager
                         Changed?.Invoke(WithTerminalState(item));
                     }
                 }
-            }).ConfigureAwait(false);
+            }
+
+            var monitor = ClaudeMonitor.WatchAsync(terminal.Pty, _discovery, _log, activity => Update(activity));
+            if (returned is not null)
+            {
+                var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var wait = ThreadPool.RegisterWaitForSingleObject(returned, (_, _) => signal.TrySetResult(), null, Timeout.Infinite, true);
+                var completed = await Task.WhenAny(monitor, signal.Task).ConfigureAwait(false);
+                wait.Unregister(null);
+                returned.Dispose();
+                if (completed == signal.Task)
+                {
+                    Update("powershell", finished: true);
+                }
+            }
+
+            await monitor.ConfigureAwait(false);
         }
 
         int? code = null;
@@ -797,6 +878,7 @@ internal sealed class SessionManager
         if (_terminals.TryGetValue(item.Sid, out var terminal))
         {
             terminal.TemporaryTitle = null;
+            terminal.ChosenTitle = true;
         }
 
         if (item.ClaudeSessionId is Guid conversation)
@@ -854,8 +936,10 @@ internal sealed class SessionManager
         public ControlLease Control { get; } = new();
         public string? ControllerName { get; set; }
         public string? TemporaryTitle { get; set; }
+        public bool ChosenTitle { get; set; }
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
+        public bool Resuming { get; set; }
         public int Approval { get; set; }
         public string Activity { get; set; } = powerShell ? "unknown" : "claude";
         public TranscriptFile? Transcript { get; set; }

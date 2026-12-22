@@ -225,6 +225,8 @@ internal sealed class ConPty : IAsyncDisposable
             fixed (char* env = environment)
             {
                 const uint flags = 0x00080000 | 0x00000400 | 0x00000004; // EXTENDED_STARTUPINFO_PRESENT, UNICODE_ENVIRONMENT, SUSPENDED
+                // A launcher can pass down an ignore-Ctrl+C flag. Do not pass it on to the terminal.
+                Native.Check(Native.SetConsoleCtrlHandler(0, false));
                 Native.Check(Native.CreateProcess(executable, mutableCommand, 0, 0, false, flags, env, cwd, in startup, out var info));
                 GC.KeepAlive(job);
                 return info;
@@ -411,6 +413,10 @@ internal static partial class Native
 
     [LibraryImport("kernel32.dll")]
     internal static partial void DeleteProcThreadAttributeList(nint list);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool SetConsoleCtrlHandler(nint handler, [MarshalAs(UnmanagedType.Bool)] bool add);
 
     [LibraryImport("kernel32.dll", EntryPoint = "CreateProcessW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
