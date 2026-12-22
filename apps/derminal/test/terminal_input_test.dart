@@ -169,6 +169,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('search keeps its hit when a burst trims the row being scanned', (
+    tester,
+  ) async {
+    final app = await _open(tester, search: true);
+    final handle = app.currentTerminal!;
+    final terminal = handle.terminal;
+    final line = '${'x' * (terminal.viewWidth - 1)}\r\n';
+    terminal.write('${line * 8000}needle\r\n${line * 1998}last');
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pump(const Duration(milliseconds: 140));
+    for (var frame = 0; frame < 100 && !tester.any(find.text('1/1')); frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    terminal.write('\r\nmore');
+    await tester.pump(const Duration(milliseconds: 500));
+    terminal.write('\r\n${line * 6000}');
+    for (var frame = 0; frame < 25; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.text('1/1'), findsOneWidget);
+      expect(handle.controller.highlights, hasLength(1));
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('search refreshes on new and overwritten output', (tester) async {
     final app = await _open(tester, search: true);
     final handle = app.currentTerminal!;

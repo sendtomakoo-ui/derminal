@@ -427,8 +427,14 @@ class _TerminalPaneState extends State<TerminalPane> {
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted || epoch != _searchEpoch) return;
         // Output can trim the top of the circular buffer during a yield.
-        if (!line.attached || !last.attached) break;
-        y = line.index;
+        if (!last.attached) break;
+        if (line.attached) {
+          y = line.index;
+        } else {
+          starts.clear();
+          text.clear();
+          y = -1;
+        }
         slice.reset();
       }
     }
