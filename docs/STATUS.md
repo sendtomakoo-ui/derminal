@@ -15,18 +15,18 @@ See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.m
 
 ## Verification
 
-**Intermediate integration checks** (not package verification):
+**Integration checks** (not package verification):
 
-- App tree `141fe3c`: `flutter test --concurrency=2` exited 0, 379 passed. `flutter analyze` found no issues. `dart format` checked 74 files in `lib` and `test`, 0 changed.
+- App at `cc0b96c`: `flutter test --concurrency=2` exited 0, 389 passed, 0 failed. `flutter analyze` found no issues. `dart format` checked 76 files in `lib` and `test`, 0 changed.
 - Host at `659b24e`: `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 170 passed, 0 failed, 0 skipped.
 - `scripts/test-release.ps1` exited 0 for 1.3.0+8.
 
-**Windows profile: the 4.2 ms target was not met.** At `9dc1d13`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
+**Windows profile: the 4.2 ms target was not met.** At `cc0b96c`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
 
 | Output | Median build | Median raster | Over budget (total) | Over budget (panel steps) | Over budget (moving box alone) |
 |---|---:|---:|---:|---:|---:|
-| Plain | 0.751 ms | 2.057 ms | 85/471 | 37/141 | 16/100 |
-| Styled | 1.105 ms | 4.708 ms | 382/491 | 117/152 | 23/104 |
+| Plain | 0.710 ms | 1.953 ms | 83/459 | 37/137 | 20/102 |
+| Styled | 1.103 ms | 4.612 ms | 350/470 | 110/145 | 21/104 |
 
 ## Local release files
 
