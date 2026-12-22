@@ -62,7 +62,8 @@ class _TerminalPaneState extends State<TerminalPane> {
   final _view = GlobalKey<TerminalViewState>();
   final _ime = GlobalKey<CustomTextEditState>();
   final _pointers = <int, Offset>{};
-  final _hits = <({int line, int start, int end})>[];
+  final _hits = <({CellOffset start, CellOffset end})>[];
+  int _searchEpoch = 0;
   late Terminal _bound;
   TerminalHighlight? _highlight;
   Timer? _searchDebounce;
@@ -134,7 +135,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   @override
   void initState() {
     super.initState();
-    _bound = handle.terminal..addListener(_restore);
+    _bound = handle.terminal..addListener(_terminalChanged);
     _selected = app.selected;
     _connection = app.connectionId;
     app.addListener(_checkTarget);
@@ -170,18 +171,14 @@ class _TerminalPaneState extends State<TerminalPane> {
       _localPointer = null;
     }
     if (terminalChanged) {
-      _bound.removeListener(_restore);
-      _bound = handle.terminal..addListener(_restore);
-      _clearHighlight();
-      _hits.clear();
-      _hit = -1;
-      if (widget.search) _queueSearch();
-      _restore();
+      _bound.removeListener(_terminalChanged);
+      _bound = handle.terminal..addListener(_terminalChanged);
+      _terminalChanged();
     }
     if (widget.search && !oldWidget.search) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _focusSearch());
     } else if (!widget.search && oldWidget.search) {
-      _clearHighlight();
+      _cancelSearch();
       _focus.requestFocus();
     }
     if (widget.mobile) {
@@ -338,33 +335,77 @@ class _TerminalPaneState extends State<TerminalPane> {
     );
   }
 
-  void _queueSearch() {
+  void _terminalChanged() {
+    _restore();
+    if (widget.search && _query.text.isNotEmpty) _queueSearch();
+  }
+
+  void _cancelSearch() {
+    _searchEpoch++;
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 140), _search);
+    _clearHighlight();
+    _hits.clear();
+    _hit = -1;
+  }
+
+  void _queueSearch() {
+    final hadHits = _hits.isNotEmpty;
+    _cancelSearch();
+    if (hadHits) setState(() {});
+    if (_query.text.isNotEmpty) {
+      _searchDebounce = Timer(const Duration(milliseconds: 140), _search);
+    }
   }
 
   void _clearHighlight() {
+    _highlight?.p1.dispose();
+    _highlight?.p2.dispose();
     _highlight?.dispose();
     _highlight = null;
   }
 
-  void _search() {
+  Future<void> _search() async {
     if (!mounted || !widget.search) return;
-    final query = _query.text;
-    _clearHighlight();
-    _hits.clear();
-    _hit = -1;
-    if (query.isNotEmpty) {
-      final pattern = RegExp(RegExp.escape(query), caseSensitive: false);
-      final lines = _bound.buffer.lines;
-      for (var y = 0; y < lines.length && _hits.length < 10000; y++) {
-        final line = lines[y].getText();
-        for (final match
-            in pattern.allMatches(line).take(10000 - _hits.length)) {
-          _hits.add((line: y, start: match.start, end: match.end));
+    _cancelSearch();
+    final epoch = _searchEpoch;
+    final pattern = RegExp(RegExp.escape(_query.text), caseSensitive: false);
+    final lines = _bound.buffer.lines;
+    final hits = <({CellOffset start, CellOffset end})>[];
+    final text = StringBuffer();
+    final starts = <int>[];
+    final slice = Stopwatch()..start();
+    for (var y = 0; y < lines.length && hits.length < 10000; y++) {
+      starts.add(text.length);
+      text.write(lines[y].getText());
+      if (y + 1 == lines.length || !lines[y + 1].isWrapped) {
+        // Match logical lines. Keep UTF-16 indices until a hit is displayed.
+        var row = 0;
+        CellOffset locate(int index, {bool end = false}) {
+          while (row + 1 < starts.length &&
+              starts[row + 1] <= (end ? index - 1 : index)) {
+            row++;
+          }
+          return CellOffset(index - starts[row], y + 1 - starts.length + row);
         }
+
+        for (final match in pattern.allMatches(text.toString())) {
+          hits.add((
+            start: locate(match.start),
+            end: locate(match.end, end: true),
+          ));
+          if (hits.length == 10000) break;
+        }
+        starts.clear();
+        text.clear();
+      }
+      // Yield to input and rendering, and never publish a superseded scan.
+      if (y % 64 == 63 && slice.elapsedMicroseconds >= 3000) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || epoch != _searchEpoch) return;
+        slice.reset();
       }
     }
+    _hits.addAll(hits);
     if (_hits.isNotEmpty) {
       _hit = _hits.length - 1;
       _showHit();
@@ -383,25 +424,22 @@ class _TerminalPaneState extends State<TerminalPane> {
     _clearHighlight();
     final hit = _hits[_hit];
     final lines = _bound.buffer.lines;
-    if (hit.line >= lines.length) return;
-    final line = lines[hit.line];
-    int cell(int index) {
+    if (hit.end.y >= lines.length) return;
+    CellAnchor anchor(CellOffset index) {
+      final line = lines[index.y];
       var character = 0;
       for (var i = 0; i < line.length; i++) {
         final code = line.getCodePoint(i);
-        if (code == 0) continue;
-        if (character >= index) return i;
+        if (code == 0 && i > 0 && line.getWidth(i - 1) == 2) continue;
+        if (character >= index.x) return line.createAnchor(i);
         character += code > 0xffff ? 2 : 1;
-        if (character == index) {
-          return math.min(line.length, i + math.max(1, line.getWidth(i)));
-        }
       }
-      return line.length;
+      return line.createAnchor(line.length);
     }
 
     _highlight = handle.controller.highlight(
-      p1: line.createAnchor(cell(hit.start)),
-      p2: line.createAnchor(cell(hit.end)),
+      p1: anchor(hit.start),
+      p2: anchor(hit.end),
       color: DerminalColors.of(context).signal.withValues(alpha: .33),
     );
     final rowHeight = _view.currentState?.renderTerminal.lineHeight;
@@ -409,7 +447,7 @@ class _TerminalPaneState extends State<TerminalPane> {
         _scroll.position.hasContentDimensions &&
         rowHeight != null) {
       final position = _scroll.position;
-      final target = rowHeight * hit.line - position.viewportDimension / 2;
+      final target = rowHeight * hit.start.y - position.viewportDimension / 2;
       _scroll.jumpTo(
         target.clamp(position.minScrollExtent, position.maxScrollExtent),
       );
@@ -1432,7 +1470,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     _searchDebounce?.cancel();
     _resizeDebounce?.cancel();
     _clearTypingRequest();
-    _bound.removeListener(_restore);
+    _bound.removeListener(_terminalChanged);
     _clearHighlight();
     _scroll.dispose();
     _focus.removeListener(_clearCompositionOnBlur);

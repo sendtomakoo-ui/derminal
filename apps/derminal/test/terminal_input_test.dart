@@ -91,6 +91,72 @@ Future<void> _chord(
 }
 
 void main() {
+  testWidgets('search refreshes on new and overwritten output', (tester) async {
+    final app = await _open(tester, search: true);
+    final handle = app.currentTerminal!;
+    handle.terminal.write('one');
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pump(const Duration(milliseconds: 170));
+    expect(find.text('1/1'), findsOneWidget);
+    handle.terminal.write('\r\nONE');
+    await tester.pump(const Duration(milliseconds: 170));
+    expect(find.text('2/2'), findsOneWidget);
+    handle.terminal.write('\x1b[2J');
+    await tester.pump(const Duration(milliseconds: 170));
+    expect(handle.controller.highlights, isEmpty);
+    expect(find.text('0'), findsOneWidget);
+  });
+
+  testWidgets(
+    'search crosses soft wraps but not newlines and highlights cells',
+    (tester) async {
+      final app = await _open(tester, search: true);
+      final handle = app.currentTerminal!;
+      final width = handle.terminal.viewWidth;
+      handle.terminal.write('${'x' * (width - 2)}ab界\x1b[2Cc\r\nab\r\n界  c');
+      await tester.enterText(find.byType(TextField), 'ab界  c');
+      await tester.pump(const Duration(milliseconds: 170));
+      expect(find.text('1/1'), findsOneWidget);
+      final range = handle.controller.highlights.single.range!;
+      expect(range.begin, CellOffset(width - 2, 0));
+      expect(range.end, const CellOffset(5, 1));
+      expect(handle.terminal.buffer.getText(range), 'ab界  c');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('search yields between frames with 10,000 populated rows', (
+    tester,
+  ) async {
+    final app = await _open(tester, search: true);
+    final terminal = app.currentTerminal!.terminal;
+    final line = '${'x' * (terminal.viewWidth - 1)}\r\n';
+    terminal.write('${line * 9999}last needle');
+    await tester.pump();
+    expect(terminal.buffer.lines.length, 10000);
+    await tester.enterText(find.byType(TextField), 'needle');
+    await tester.pump();
+    final watch = Stopwatch()..start();
+    await tester.pump(const Duration(milliseconds: 140));
+    final first = watch.elapsedMicroseconds;
+    var longest = first;
+    var frames = 1;
+    while (!tester.any(find.text('1/1')) && frames < 100) {
+      final start = watch.elapsedMicroseconds;
+      await tester.pump(const Duration(milliseconds: 16));
+      final elapsed = watch.elapsedMicroseconds - start;
+      if (elapsed > longest) longest = elapsed;
+      frames++;
+    }
+    watch.stop();
+    debugPrint(
+      '10k search: first ${first}us, longest ${longest}us, $frames pumps, total ${watch.elapsedMicroseconds}us',
+    );
+    expect(find.text('1/1'), findsOneWidget);
+    expect(frames, greaterThan(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Ctrl+A sends SOH instead of selecting terminal output', (
     tester,
   ) async {
