@@ -13,13 +13,14 @@ class PanelSlide extends StatefulWidget {
     required this.panel,
     required this.child,
     this.left = false,
-    this.instant = false,
+    required this.clicks,
     this.onSettled,
   });
 
   final bool open;
   final bool left;
-  final bool instant;
+  // Only a fresh click slides; shortcuts and responsive changes snap.
+  final int clicks;
   final double extent;
   final Widget panel;
   final Widget child;
@@ -50,7 +51,8 @@ class _PanelSlideState extends State<PanelSlide>
   void didUpdateWidget(PanelSlide oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.open == widget.open) return;
-    if (widget.instant) {
+    if (widget.clicks == oldWidget.clicks) {
+      _reserved = widget.open;
       _progress.value = widget.open ? 1 : 0;
       return;
     }

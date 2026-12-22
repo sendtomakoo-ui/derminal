@@ -29,6 +29,8 @@ class TerminalPane extends StatefulWidget {
     required this.search,
     required this.closeSearch,
     this.openSearch,
+    this.instantSearch = false,
+    this.deferResize = false,
     this.mobile = false,
     this.onKeyEvent,
     this.actions = const [],
@@ -37,6 +39,8 @@ class TerminalPane extends StatefulWidget {
   final Session session;
   final TerminalSession handle;
   final bool search;
+  final bool instantSearch;
+  final bool deferResize;
   final VoidCallback closeSearch;
   final VoidCallback? openSearch;
   final bool mobile;
@@ -205,9 +209,9 @@ class _TerminalPaneState extends State<TerminalPane> {
         _clearTypingRequest();
       }
       if (_editable && _typingRequest != null) _finishTypingRequest();
-    } else if (_editable) {
+    } else if (_editable && !widget.deferResize) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_editable) return;
+        if (!mounted || !_editable || widget.deferResize) return;
         final view = _view.currentState;
         if (view == null) return;
         final render = view.renderTerminal;
@@ -1238,7 +1242,7 @@ class _TerminalPaneState extends State<TerminalPane> {
       scrollController: _scroll,
       autofocus: compact || (!widget.search && (active || _canTakeControl)),
       readOnly: !active,
-      autoResize: compact && active,
+      autoResize: compact && active && !widget.deferResize,
       shortcuts: active ? const <ShortcutActivator, Intent>{} : null,
       // On Windows, leave printable keys to the text client (including IME).
       // Mobile already has a separate text client and hardware listener.

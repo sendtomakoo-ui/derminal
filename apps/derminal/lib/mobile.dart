@@ -377,7 +377,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
     }
   }
 
-  Widget _row(int index, Widget child) {
+  Widget _row(int index, Session _, Widget child) {
     // Stagger by 30 ms, capping the entire entrance at one panel transition.
     final delay = Motion.fade * (index.clamp(0, 4) / 4);
     final start = delay.inMicroseconds / Motion.panel.inMicroseconds;
@@ -466,7 +466,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
                       child: SessionList(
                         key: ValueKey((_lifecycle, _activity)),
                         app: app,
-                        decorateRow: _row,
+                        wrapRow: _row,
                         filter: _filter.text,
                         lifecycle: _lifecycle,
                         activity: app.hostSupports('session_activity')
