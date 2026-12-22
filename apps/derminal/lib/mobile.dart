@@ -231,6 +231,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
     final session = app.current;
     final handle = app.currentTerminal;
     return NavigatorPopHandler<Object?>(
+      enabled: !app.locked,
       onPopWithResult: (_) {
         if (app.locked) return;
         final navigator = _pages.navigator;
