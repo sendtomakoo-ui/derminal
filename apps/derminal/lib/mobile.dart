@@ -392,7 +392,7 @@ class _LockedWorkspaceState extends State<LockedWorkspace> {
     body: SafeArea(
       child: EmptyWorkspace(
         title: 'DERMINAL is locked',
-        message: 'Verify your identity to see your sessions.',
+        message: 'Use your screen lock or biometrics to see your sessions.',
         icon: Icons.lock_outline,
         action: FilledButton.icon(
           onPressed: _verifying ? null : _unlock,

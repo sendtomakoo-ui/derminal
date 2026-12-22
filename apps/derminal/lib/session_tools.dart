@@ -1249,8 +1249,10 @@ class _Settings extends StatelessWidget {
             ),
         ] else ...[
           SwitchListTile(
-            title: const Text('Biometric lock'),
-            subtitle: const Text('Lock DERMINAL when you leave the app.'),
+            title: const Text('App lock'),
+            subtitle: const Text(
+              'Use your device screen lock when you return. Blocks screenshots and recent-app previews.',
+            ),
             value: app.useBiometrics,
             onChanged: app.setBiometrics,
           ),

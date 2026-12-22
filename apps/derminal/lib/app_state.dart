@@ -6,6 +6,8 @@ import 'dart:ui' show AppLifecycleState;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -300,6 +302,7 @@ class AppState extends ChangeNotifier {
       if (!desktop) {
         useBiometrics = await _prefs.getBool('biometric') ?? false;
         locked = useBiometrics;
+        await _secureWindow();
       }
       await _loadThemes();
       scrollback = (await _prefs.getInt('scrollback') ?? 10000).clamp(
@@ -533,20 +536,27 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<bool> _verifyBiometric() async {
+  Future<void> _secureWindow() async {
+    if (desktop) return;
     try {
-      // isDeviceSupported also accepts a PIN without biometric hardware.
-      if (!await _biometrics.canCheckBiometrics) {
-        _alert('This phone does not support fingerprint or face unlock.');
-        return false;
-      }
-      if ((await _biometrics.getAvailableBiometrics()).isEmpty) {
-        _alert('Set up fingerprint or face unlock in Android settings.');
+      await const MethodChannel('derminal/window')
+          .invokeMethod<void>('setSecure', useBiometrics);
+    } on MissingPluginException {
+      // Only Android provides window protection.
+    } on PlatformException {
+      _alert('Android could not change screenshot protection.');
+    }
+  }
+
+  Future<bool> _verifyDevice() async {
+    try {
+      if (!await _biometrics.isDeviceSupported()) {
+        _alert('Set up a screen lock in Android settings.');
         return false;
       }
       return await _biometrics.authenticate(
         localizedReason: 'Unlock DERMINAL',
-        biometricOnly: true,
+        biometricOnly: false,
       );
     } catch (_) {
       _alert('Android could not verify your identity. Try again.');
@@ -555,14 +565,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setBiometrics(bool value) async {
-    if (value && !await _verifyBiometric()) return;
+    if (value && !await _verifyDevice()) return;
     useBiometrics = value;
+    await _secureWindow();
     _changed();
     _save(() => _prefs.setBool('biometric', value));
   }
 
   Future<void> unlock() async {
-    if (await _verifyBiometric()) {
+    if (await _verifyDevice()) {
       locked = false;
       if (paired) _updateServiceLink();
       _changed();
@@ -903,7 +914,8 @@ class AppState extends ChangeNotifier {
         final data = frame['json'];
         try {
           if (data is! Json) throw const FormatException();
-          final spec = ThemeSpec.decode(jsonEncode(data));
+          final spec = ThemeSpec.decode(jsonEncode(data))
+              .copyWith(fontSize: fontSize);
           if (spec.encode() != themeSpec.encode()) {
             _setTheme(spec, publish: false);
           }
@@ -1420,6 +1432,13 @@ class AppState extends ChangeNotifier {
       } else {
         _themeSpec = ThemeSpec.decode(raw);
       }
+      // Before 1.3 the active theme was authoritative, not the older fontSize key.
+      final local = await _prefs.getDouble('terminalFontSize');
+      if (local != null && local.isFinite) {
+        _themeSpec = themeSpec.copyWith(fontSize: local.clamp(9.0, 28.0));
+      } else {
+        await _prefs.setDouble('terminalFontSize', fontSize);
+      }
     } catch (_) {
       _alert(
         'DERMINAL could not load your theme. Choose a preset in Settings.',
@@ -1450,17 +1469,17 @@ class AppState extends ChangeNotifier {
     _changed();
   }
 
-  void _setTheme(ThemeSpec spec, {bool publish = true, bool save = true}) {
-    _themeSpec = spec;
-    if (save) {
-      final raw = spec.encode();
-      _save(() => _prefs.setString('themeSpec', raw));
-      if (publish && syncTheme && canWrite) {
-        if (utf8.encode(raw).length <= ThemeSpec.maxBytes) {
-          request('theme_set', {'json': spec.toJson()});
-        } else {
-          _alert('Your theme exceeds the 64 KiB sync limit. We saved it here.');
-        }
+  void _setTheme(ThemeSpec spec, {bool publish = true}) {
+    _themeSpec = spec.copyWith(fontSize: fontSize);
+    final raw = themeSpec.encode();
+    _save(() => _prefs.setString('themeSpec', raw));
+    if (publish && syncTheme && canWrite) {
+      // Older clients require a valid size, but device zoom is never shared.
+      final shared = spec.copyWith(fontSize: ThemeSpec.dark.fontSize);
+      if (utf8.encode(shared.encode()).length <= ThemeSpec.maxBytes) {
+        request('theme_set', {'json': shared.toJson()});
+      } else {
+        _alert('Your theme exceeds the 64 KiB sync limit. We saved it here.');
       }
     }
     _changed();
@@ -1511,7 +1530,12 @@ class AppState extends ChangeNotifier {
 
   void setFont(double value, {bool save = true}) {
     if (!value.isFinite) return;
-    _setTheme(themeSpec.copyWith(fontSize: value.clamp(9.0, 28.0)), save: save);
+    final size = value.clamp(9.0, 28.0);
+    if (size != fontSize) {
+      _themeSpec = themeSpec.copyWith(fontSize: size);
+      _changed();
+    }
+    if (save) _save(() => _prefs.setDouble('terminalFontSize', size));
   }
 
   void setScrollback(int lines) {

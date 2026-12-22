@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
 import 'theme.dart';
+import 'unsaved_changes.dart';
 
 class ThemeEditorPage extends StatefulWidget {
   const ThemeEditorPage({super.key, required this.app});
@@ -26,7 +27,9 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
       : app.customThemes
             .where(
               (item) =>
-                  item.name == spec.name && item.encode() == spec.encode(),
+                  item.name == spec.name &&
+                  item.copyWith(fontSize: spec.fontSize).encode() ==
+                      spec.encode(),
             )
             .firstOrNull
             ?.name;
@@ -65,6 +68,9 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                 source.copyWith(name: name),
                 replacing: replacing,
               );
+              if (!imported && source.fontSize != app.fontSize) {
+                app.setFont(source.fontSize);
+              }
               Navigator.pop(context, true);
             } on FormatException catch (e) {
               update(() => error = e.message);
@@ -172,6 +178,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
       _name(spec);
     } else {
       app.saveCustomTheme(spec, replacing: name);
+      if (spec.fontSize != app.fontSize) app.setFont(spec.fontSize);
       _reset();
     }
   }
@@ -192,119 +199,124 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: app,
-    builder: (context, _) {
-      final custom = _customName != null;
-      return Scaffold(
-        resizeToAvoidBottomInset: false,
-        appBar: AppBar(
-          title: const Text('Theme editor'),
-          actions: [
-            TextButton(
-              onPressed: _draft == null ? null : _save,
-              child: const Text('Save'),
-            ),
-            PopupMenuButton<_Action>(
-              tooltip: 'Theme actions',
-              onSelected: _action,
-              itemBuilder: (_) => [
+    builder: (context, _) => UnsavedChanges(
+      dirty: _draft != null && spec.encode() != app.themeSpec.encode(),
+      child: _editor(context),
+    ),
+  );
+
+  Widget _editor(BuildContext context) {
+    final custom = _customName != null;
+    return Scaffold(
+      resizeToAvoidBottomInset: false,
+      appBar: AppBar(
+        title: const Text('Theme editor'),
+        actions: [
+          TextButton(
+            onPressed: _draft == null ? null : _save,
+            child: const Text('Save'),
+          ),
+          PopupMenuButton<_Action>(
+            tooltip: 'Theme actions',
+            onSelected: _action,
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: _Action.duplicate,
+                child: Text('Duplicate'),
+              ),
+              if (custom)
                 const PopupMenuItem(
-                  value: _Action.duplicate,
-                  child: Text('Duplicate'),
+                  value: _Action.rename,
+                  child: Text('Rename'),
                 ),
-                if (custom)
-                  const PopupMenuItem(
-                    value: _Action.rename,
-                    child: Text('Rename'),
-                  ),
-                if (custom)
-                  const PopupMenuItem(
-                    value: _Action.delete,
-                    child: Text('Delete'),
-                  ),
-                if (_draft != null)
-                  const PopupMenuItem(
-                    value: _Action.reset,
-                    child: Text('Discard changes'),
-                  ),
-                const PopupMenuDivider(),
+              if (custom)
                 const PopupMenuItem(
-                  value: _Action.import,
-                  child: Text('Import from clipboard'),
+                  value: _Action.delete,
+                  child: Text('Delete'),
                 ),
+              if (_draft != null)
                 const PopupMenuItem(
-                  value: _Action.export,
-                  child: Text('Export to clipboard'),
+                  value: _Action.reset,
+                  child: Text('Discard changes'),
                 ),
-              ],
-            ),
-          ],
-        ),
-        body: SafeArea(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final wide = constraints.maxWidth >= 780;
-              final overview = SingleChildScrollView(child: _overview());
-              final controls = DefaultTabController(
-                length: 4,
-                child: Column(
-                  children: [
-                    const TabBar(
-                      labelPadding: EdgeInsets.zero,
-                      labelStyle: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      tabs: [
-                        Tab(text: 'Colors'),
-                        Tab(text: 'ANSI'),
-                        Tab(text: 'Font'),
-                        Tab(text: 'Layout'),
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                value: _Action.import,
+                child: Text('Import from clipboard'),
+              ),
+              const PopupMenuItem(
+                value: _Action.export,
+                child: Text('Export to clipboard'),
+              ),
+            ],
+          ),
+        ],
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final wide = constraints.maxWidth >= 780;
+            final overview = SingleChildScrollView(child: _overview());
+            final controls = DefaultTabController(
+              length: 4,
+              child: Column(
+                children: [
+                  const TabBar(
+                    labelPadding: EdgeInsets.zero,
+                    labelStyle: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    tabs: [
+                      Tab(text: 'Colors'),
+                      Tab(text: 'ANSI'),
+                      Tab(text: 'Font'),
+                      Tab(text: 'Layout'),
+                    ],
+                  ),
+                  Expanded(
+                    child: TabBarView(
+                      children: [
+                        _section(_colors()),
+                        _section(_ansi()),
+                        _section(_font()),
+                        _section(_layout()),
                       ],
                     ),
-                    Expanded(
-                      child: TabBarView(
+                  ),
+                ],
+              ),
+            );
+            return Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: wide ? 1080 : 600),
+                child: wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _section(_colors()),
-                          _section(_ansi()),
-                          _section(_font()),
-                          _section(_layout()),
+                          Expanded(child: overview),
+                          const VerticalDivider(width: 1),
+                          Expanded(child: controls),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: constraints.maxHeight * .52,
+                            ),
+                            child: overview,
+                          ),
+                          Expanded(child: controls),
                         ],
                       ),
-                    ),
-                  ],
-                ),
-              );
-              return Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: wide ? 1080 : 600),
-                  child: wide
-                      ? Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(child: overview),
-                            const VerticalDivider(width: 1),
-                            Expanded(child: controls),
-                          ],
-                        )
-                      : Column(
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxHeight: constraints.maxHeight * .52,
-                              ),
-                              child: overview,
-                            ),
-                            Expanded(child: controls),
-                          ],
-                        ),
-                ),
-              );
-            },
-          ),
+              ),
+            );
+          },
         ),
-      );
-    },
-  );
+      ),
+    );
+  }
 
   Widget _section(List<Widget> children) => SingleChildScrollView(
     primary: false,

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'terminal_keys.dart';
+import 'unsaved_changes.dart';
 
 enum KeyboardPreset {
   terminal('Terminal'),
@@ -199,25 +200,22 @@ class KeyboardPreferences {
     }
   }
 
+  String _encode() => jsonEncode({
+    'version': _version,
+    'preset': preset.name,
+    'keySize': keySize,
+    'sticky': sticky,
+    'backspaceIsBs': backspaceIsBs,
+    'repeat': repeat,
+    'layouts': {
+      for (final entry in layouts.entries)
+        entry.key.name: [for (final binding in entry.value) binding.toJson()],
+    },
+  });
+
   Future<bool> save() async {
     final store = await SharedPreferences.getInstance();
-    return store.setString(
-      _storageKey,
-      jsonEncode({
-        'version': _version,
-        'preset': preset.name,
-        'keySize': keySize,
-        'sticky': sticky,
-        'backspaceIsBs': backspaceIsBs,
-        'repeat': repeat,
-        'layouts': {
-          for (final entry in layouts.entries)
-            entry.key.name: [
-              for (final binding in entry.value) binding.toJson(),
-            ],
-        },
-      }),
-    );
+    return store.setString(_storageKey, _encode());
   }
 }
 
@@ -358,7 +356,13 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => UnsavedChanges(
+    dirty: _draft._encode() != widget.preferences._encode(),
+    saving: _saving,
+    child: _editor(),
+  );
+
+  Widget _editor() {
     final keys = _draft.keys(_layer);
     return Scaffold(
       appBar: AppBar(title: const Text('Terminal keyboard settings')),
