@@ -70,10 +70,11 @@ Compare the APK signer's public certificate SHA-256 digest with this fingerprint
 
 - The Windows installer is unsigned. SmartScreen can warn.
 - Someone already on your tailnet could hold all 64 remote host connections open.
-- A paired read-only phone can see saved conversation names across all folders, not just approved ones. The host checks the 128 newest inactive conversation files.
+- A paired read-only phone can list saved Claude conversations and see their names across all folders, not just approved ones. The host checks the 128 newest inactive conversation files.
 - Tooltips keep their standard fade. Menus can still animate when they open or when you close them with Escape.
 - One input can contain up to 64 KiB, including terminal controls. Check the terminal before resending an unconfirmed draft. It may already have arrived.
-- With a slow PowerShell profile, resuming the same conversation twice within a few seconds could open it twice.
+- The terminal groups adjacent ASCII characters with matching styles when they fit the grid. This does not guarantee 239 Hz.
+- DERMINAL blocks a second resume while a slow PowerShell profile loads. It keeps the old card if the launch fails before confirmation. Behavior with third-party profiles can vary.
 - PowerShell + Claude cannot resume in a network folder when `claude` is a `.cmd` or `.bat` file. DERMINAL asks for a local folder instead of failing silently.
 
 ## Not tested

@@ -17,6 +17,8 @@ Check the [1.3.0+8 build status](../docs/STATUS.md#verification) first. Older pa
 
 The host keeps pairing and session metadata. It does not keep terminal output. "Resume conversation" opens an available saved conversation in a new terminal. It cannot restore the old process.
 
+On the first upgrade from 1.2.3, DERMINAL checks the most recently active card for each conversation. It keeps that card's name as ["Only in DERMINAL"](#rename-a-session) unless it matches the folder name, the full folder path or, for PowerShell, the Windows profile folder name. This runs once and does not rename anything in Claude.
+
 With the new app running, you can run `.\scripts\check-update.ps1` from the repository root in PowerShell. This read-only check covers the default Windows installation, not the portable copy. It compares the installed versions with `apps/derminal/pubspec.yaml` and checks the taskbar shortcut, startup entry and running host.
 
 ## Windows x64
@@ -37,7 +39,7 @@ Both packages use the same host data for each Windows user. Before you remove ei
 
 1. Verify `DERMINAL-Android.apk` against the [expected signing certificate](../docs/STATUS.md#android-signing-continuity). For an update, install over the existing app. If Android reports a signer conflict, stop and get an APK with the correct signature. Do not uninstall the app to bypass the warning.
 2. Open the APK on the phone. If needed, allow "Install unknown apps" for the browser or file manager you used. Turn that permission off after installation.
-3. Open DERMINAL. For your first connection, follow the [remote access instructions](REMOTE-ACCESS.md) to pair with the Windows host. The approval prompt shows the phone's IP address as seen by the host. Even a read-only phone can see saved conversation names outside the approved folders.
+3. Open DERMINAL. For your first connection, follow the [remote access instructions](REMOTE-ACCESS.md) to pair with the Windows host. The approval prompt shows the phone's IP address as seen by the host. Even a read-only phone can list saved Claude conversations and see their names outside the approved folders.
 
 In Settings, turn on "App lock" to lock DERMINAL when you leave the app. Use your Android screen lock or biometrics to unlock it. Set up a screen lock in Android first. While the setting is on, DERMINAL asks Android to block screenshots, even when the app is unlocked. Locking the app does not disconnect it.
 
@@ -50,6 +52,8 @@ Choose "New session". The first two options let you enter a title and group befo
 - "Resume conversation…" lets you search saved conversations. Choosing "Resume" under "Saved conversations" starts Claude directly, without PowerShell.
 
 To resume **in PowerShell**, choose "Resume conversation" on the PowerShell session after Claude exits, or "Resume" beside that session under "Disconnected sessions". DERMINAL opens a new PowerShell terminal in the conversation's folder. It leaves the old shell open if it is still running. If `claude` is a `.cmd` or `.bat` file, you cannot resume in a network folder.
+
+DERMINAL blocks a second resume of the same conversation while PowerShell loads your profile. If the launch fails before Claude confirms the resume, the previous card stays in the list. If you interrupt the profile before the resume command starts, you may need to close the new shell before trying again. Third-party profiles can behave differently.
 
 You cannot start a plain terminal. For remote sessions, approve the folder on the Windows computer first. Approve the Windows user's home folder for a new PowerShell + Claude session, or the conversation's original folder to resume it.
 
