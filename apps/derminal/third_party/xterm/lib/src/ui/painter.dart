@@ -24,7 +24,8 @@ class TerminalPainter {
   /// The cached for cells in the terminal. Should be cleared when the same
   /// cell no longer produces the same visual output. For example, when
   /// [_textStyle] is changed, or when the system font changes.
-  final _paragraphCache = ParagraphCache(10240);
+  final _paragraphCache = ParagraphCache<int>(10240);
+  final _lineCache = ParagraphCache<String>(256);
 
   TerminalStyle get textStyle => _textStyle;
   TerminalStyle _textStyle;
@@ -33,6 +34,7 @@ class TerminalPainter {
     _textStyle = value;
     _cellSize = _measureCharSize();
     _paragraphCache.clear();
+    _lineCache.clear();
   }
 
   TextScaler get textScaler => _textScaler;
@@ -42,6 +44,7 @@ class TerminalPainter {
     _textScaler = value;
     _cellSize = _measureCharSize();
     _paragraphCache.clear();
+    _lineCache.clear();
   }
 
   TerminalTheme get theme => _theme;
@@ -51,6 +54,7 @@ class TerminalPainter {
     _theme = value;
     _colorPalette = PaletteBuilder(value).build();
     _paragraphCache.clear();
+    _lineCache.clear();
   }
 
   Size _measureCharSize() {
@@ -83,6 +87,7 @@ class TerminalPainter {
   void clearFontCache() {
     _cellSize = _measureCharSize();
     _paragraphCache.clear();
+    _lineCache.clear();
   }
 
   /// Paints the cursor based on the current cursor type.
@@ -137,6 +142,50 @@ class TerminalPainter {
     );
   }
 
+  // A plain ASCII row can be submitted as one paragraph. Keep the cell
+  // painter for styled text, wide glyphs, gaps and non-monospace fallbacks.
+  bool _paintPlainLine(Canvas canvas, Offset offset, BufferLine line) {
+    final chars = StringBuffer();
+    for (var i = 0; i < line.length; i++) {
+      if (line.getAttributes(i) != 0 ||
+          line.getForeground(i) != 0 ||
+          line.getBackground(i) != 0) {
+        return false;
+      }
+      final code = line.getCodePoint(i);
+      if (code == 0) continue;
+      if (i != chars.length ||
+          code < 0x20 ||
+          code > 0x7e ||
+          line.getWidth(i) != 1) {
+        return false;
+      }
+      chars.writeCharCode(code);
+    }
+    if (chars.isEmpty) return true;
+    final text = chars.toString();
+    var paragraph = _lineCache.getLayoutFromCache(text);
+    if (paragraph == null) {
+      // Keep code sequences such as -> and != as separate cell glyphs.
+      final style = _textStyle.toTextStyle(color: _theme.foreground).copyWith(
+        fontFeatures: const [
+          FontFeature.disable('liga'),
+          FontFeature.disable('clig'),
+          FontFeature.disable('calt'),
+          FontFeature.disable('kern'),
+        ],
+      );
+      paragraph =
+          _lineCache.performAndCacheLayout(text, style, _textScaler, text);
+    }
+    final gridWidth = text.length * _cellSize.width;
+    if ((paragraph.maxIntrinsicWidth - gridWidth).abs() > .01) {
+      return false;
+    }
+    canvas.drawParagraph(paragraph, offset);
+    return true;
+  }
+
   /// Paints [line] to [canvas] at [offset]. The x offset of [offset] is usually
   /// 0, and the y offset is the top of the line.
   void paintLine(
@@ -144,6 +193,7 @@ class TerminalPainter {
     Offset offset,
     BufferLine line,
   ) {
+    if (_paintPlainLine(canvas, offset, line)) return;
     final cellData = CellData.empty();
     final cellWidth = _cellSize.width;
 
