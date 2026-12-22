@@ -688,7 +688,7 @@ class _SessionRow extends StatelessWidget {
     final cards = c.layout.sessionListStyle == SessionListStyle.cards;
     final gap = c.layout.spacing;
     final radius = BorderRadius.circular(cards ? c.radius : 0);
-    return Padding(
+    final row = Padding(
       padding: cards
           ? EdgeInsets.symmetric(horizontal: gap / 2, vertical: gap / 4)
           : EdgeInsets.zero,
@@ -758,6 +758,28 @@ class _SessionRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+    if (app.desktop) return row; // The sidebar draws its own moving line.
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        row,
+        if (selected)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 2,
+            child: IgnorePointer(
+              child: ColoredBox(
+                key: const ValueKey('row-signal'),
+                color: app.shownStatus(session) == SessionStatus.approval
+                    ? c.caution
+                    : c.signal,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
