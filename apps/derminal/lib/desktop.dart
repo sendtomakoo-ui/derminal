@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as wm;
+import 'package:xterm/xterm.dart' show TerminalView;
 
 import 'app_state.dart';
 import 'motion.dart';
@@ -92,6 +93,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     animationBehavior: AnimationBehavior.preserve,
   );
   bool _holdGrid = false;
+  String? _restoreSplitFocus;
   (String?, int, bool, bool, double)? _tabTarget;
   bool? _stopEnabled;
   bool _pairing = false;
@@ -458,17 +460,38 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     return KeyEventResult.handled;
   }
 
+  void _focusTerminal(String? sid) {
+    if (sid == null) return;
+    final controller = app.terminalFor(sid)?.controller;
+    for (final node in FocusScope.of(context).descendants) {
+      final view = node.context?.findAncestorWidgetOfExactType<TerminalView>();
+      if (view != null && view.controller == controller) {
+        view.focusNode?.requestFocus();
+        return;
+      }
+    }
+  }
+
   // Keep both grids live at their original sizes. Only the incoming card and
   // grip move. Reversing before completion cancels the pending layout change.
   void _slideSplit(bool open, {bool entering = false}) {
     if (entering) _holdGrid = true;
     _splitProgress.duration = _reduced ? Motion.fade : Motion.panel;
     final sid = app.split;
+    if (open) {
+      if (!entering && _restoreSplitFocus == sid) _focusTerminal(sid);
+      _restoreSplitFocus = null;
+    } else if (_focusedSession?.sid == sid) {
+      // Both grids stay attached during the exit, but typing must move now.
+      _restoreSplitFocus = sid;
+      _focusTerminal(app.selected);
+    }
     final motion = open
         ? _splitProgress.forward(from: entering ? 0 : null)
         : _splitProgress.reverse();
     motion.then((_) {
       if (!mounted) return;
+      _restoreSplitFocus = null;
       setState(() => _holdGrid = false);
       if (!open && app.split == sid) {
         app.setSplit(null, vertical: app.splitVertical);
