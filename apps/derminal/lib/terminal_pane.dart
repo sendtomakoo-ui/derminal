@@ -102,6 +102,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   String? _selected;
   String? _connection;
   int? _localPointer;
+  bool _instantNoticeDismissal = false;
 
   AppState get app => widget.app;
   TerminalSession get handle => widget.handle;
@@ -1393,6 +1394,10 @@ class _TerminalPaneState extends State<TerminalPane> {
                 ),
                 _PaneOverlay(
                   top: top,
+                  instant:
+                      _instantNoticeDismissal &&
+                      rejected == null &&
+                      unconfirmed == 0,
                   child: rejected != null || unconfirmed > 0
                       ? Material(
                           color: c.deck,
@@ -1413,7 +1418,10 @@ class _TerminalPaneState extends State<TerminalPane> {
                               ToolButton(
                                 'Dismiss input notice',
                                 Icons.close,
-                                () => app.clearInputNotice(session.sid),
+                                () {
+                                  _instantNoticeDismissal = Motion.fromKeyboard;
+                                  app.clearInputNotice(session.sid);
+                                },
                                 dense: compact,
                               ),
                             ],
