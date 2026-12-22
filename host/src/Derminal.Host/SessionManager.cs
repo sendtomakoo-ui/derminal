@@ -184,7 +184,8 @@ internal sealed class SessionManager
                 }
             }
 
-            if (ClaudeCommand.IsScript(executable) && directory.StartsWith(@"\\", StringComparison.Ordinal))
+            // cmd.exe leaves a network folder for C:\Windows, where Claude cannot find the conversation.
+            if ((!powerShell || resume is not null) && ClaudeCommand.IsScript(cli) && directory.StartsWith(@"\\", StringComparison.Ordinal))
             {
                 return (default, "cmd_requires_local_cwd");
             }

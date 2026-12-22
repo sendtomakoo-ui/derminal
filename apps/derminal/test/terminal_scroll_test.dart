@@ -136,6 +136,35 @@ void main() {
 
   for (final alt in [false, true]) {
     testWidgets(
+      'a click near the bottom of a row reports that row (tall alt: $alt)',
+      (tester) async {
+        final view = await _open(tester, terminal);
+        terminal.write('${alt ? _alt : 'line\r\n' * 200}$_tracking');
+        if (alt) terminal.resize(terminal.viewWidth, 60);
+        await tester.pump();
+        await tester.pump();
+        final render = view.renderTerminal;
+        // The rows sit against the bottom edge, so part of a line shows on top.
+        expect(render.size.height % render.lineHeight, greaterThan(2));
+        final last = render.getOffset(
+          CellOffset(2, terminal.buffer.lines.length - 1),
+        );
+        expect(last.dy, inInclusiveRange(0, render.size.height));
+        final click = await tester.startGesture(
+          render.localToGlobal(last + const Offset(1, -1)),
+          kind: PointerDeviceKind.mouse,
+        );
+        await click.up();
+        await tester.pump(kDoubleTapTimeout);
+        final row = terminal.viewHeight - 1;
+        expect(output, ['\x1b[<0;3;${row}M', '\x1b[<0;3;${row}m']);
+      },
+      variant: _windows,
+    );
+  }
+
+  for (final alt in [false, true]) {
+    testWidgets(
       'far middle drag cannot flood reports after a delayed tick (alt: $alt)',
       (tester) async {
         final view = await _open(

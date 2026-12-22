@@ -67,3 +67,34 @@ public sealed class LaunchTests
         }
     }
 }
+
+// Changes this process's PATH, so it cannot overlap tests that look for Claude.
+[CollectionDefinition(nameof(PathTests), DisableParallelization = true)]
+[Collection(nameof(PathTests))]
+public sealed class PathTests
+{
+    [Fact]
+    public async Task PowerShellResumeThroughCommandShimRefusesNetworkFolder()
+    {
+        var root = Directory.CreateTempSubdirectory("derminal-unc-");
+        string? path = Environment.GetEnvironmentVariable("PATH");
+        using var store = new HostStore(":memory:");
+        var sessions = new SessionManager(store, new HostLog(root.FullName), discovery: new ClaudeDiscovery(root.FullName));
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "claude.cmd"), "@exit /b 0\r\n");
+            Environment.SetEnvironmentVariable("PATH", root.FullName + Path.PathSeparator + path);
+            string share = $@"\\localhost\{root.FullName[0]}$\{root.FullName[3..]}";
+            Assert.True(Directory.Exists(share), "This test needs the local administrative share.");
+            var local = new ClientIdentity(Guid.NewGuid(), "local", true, false, "127.0.0.1");
+            Assert.Equal("cmd_requires_local_cwd", sessions.Create(local, share, Guid.NewGuid(), null, null, powerShell: true).Error);
+            Assert.Empty(sessions.List());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", path);
+            await sessions.StopAsync();
+            root.Delete(recursive: true);
+        }
+    }
+}
