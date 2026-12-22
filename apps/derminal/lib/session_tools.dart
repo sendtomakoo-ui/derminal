@@ -1120,6 +1120,46 @@ Future<void> showSettings(BuildContext context, AppState app) {
   );
 }
 
+class _FontSlider extends StatefulWidget {
+  const _FontSlider({required this.app});
+  final AppState app;
+
+  @override
+  State<_FontSlider> createState() => _FontSliderState();
+}
+
+class _FontSliderState extends State<_FontSlider> {
+  double? _preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _preview ?? widget.app.fontSize;
+    return Column(
+      children: [
+        ListTile(
+          title: const Text('Terminal font size'),
+          trailing: Text('${value.round()} pt'),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15),
+          child: Slider(
+            value: value,
+            min: 9,
+            max: 28,
+            divisions: 19,
+            label: '${value.round()}',
+            onChanged: (size) => setState(() => _preview = size),
+            onChangeEnd: (size) {
+              setState(() => _preview = null);
+              widget.app.setFont(size);
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _Settings extends StatelessWidget {
   const _Settings({required this.app});
   final AppState app;
@@ -1147,21 +1187,7 @@ class _Settings extends StatelessWidget {
             ),
             child: ClaudeAccountReadout(app),
           ),
-        ListTile(
-          title: const Text('Terminal font size'),
-          trailing: Text('${app.fontSize.round()} pt'),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 15),
-          child: Slider(
-            value: app.fontSize,
-            min: 9,
-            max: 28,
-            divisions: 19,
-            label: '${app.fontSize.round()}',
-            onChanged: app.setFont,
-          ),
-        ),
+        _FontSlider(app: app),
         ListTile(
           title: const Text('Terminal scrollback'),
           subtitle: const Text(

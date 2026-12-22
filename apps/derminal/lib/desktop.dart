@@ -37,6 +37,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   final _paneKeys = <String, GlobalKey>{};
   final _tabKeys = <String, GlobalKey>{};
   final _strip = ScrollController();
+  final _guide = ValueNotifier<double?>(null);
   (String?, int, bool, bool, double)? _tabTarget;
   bool? _stopEnabled;
   AppState get app => widget.app;
@@ -811,25 +812,53 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           label: 'Resize terminal split',
           onIncrease: () => app.resizeSplit(app.splitFraction + .05),
           onDecrease: () => app.resizeSplit(app.splitFraction - .05),
-          child: MouseRegion(
-            cursor: vertical
-                ? SystemMouseCursors.resizeLeftRight
-                : SystemMouseCursors.resizeUpDown,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onDoubleTap: () => app.resizeSplit(.5),
-              onPanUpdate: (event) => app.resizeSplit(
-                app.splitFraction +
-                    (vertical ? event.delta.dx : event.delta.dy) / extent,
-              ),
-              child: ColoredBox(
-                color: c.deck,
-                child: Center(
-                  child: ColoredBox(
-                    color: c.rule,
-                    child: SizedBox(
-                      width: vertical ? 1 : 21,
-                      height: vertical ? 21 : 1,
+          child: Focus(
+            onKeyEvent: (_, event) {
+              if (event is KeyUpEvent) return KeyEventResult.ignored;
+              final key = event.logicalKey;
+              if (key ==
+                  (vertical
+                      ? LogicalKeyboardKey.arrowLeft
+                      : LogicalKeyboardKey.arrowUp)) {
+                app.resizeSplit(app.splitFraction - .05);
+              } else if (key ==
+                  (vertical
+                      ? LogicalKeyboardKey.arrowRight
+                      : LogicalKeyboardKey.arrowDown)) {
+                app.resizeSplit(app.splitFraction + .05);
+              } else {
+                return KeyEventResult.ignored;
+              }
+              return KeyEventResult.handled;
+            },
+            child: MouseRegion(
+              cursor: vertical
+                  ? SystemMouseCursors.resizeLeftRight
+                  : SystemMouseCursors.resizeUpDown,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onDoubleTap: () => app.resizeSplit(.5),
+                onPanStart: (_) => _guide.value = app.splitFraction,
+                onPanUpdate: (event) {
+                  final delta = vertical ? event.delta.dx : event.delta.dy;
+                  _guide.value =
+                      ((_guide.value ?? app.splitFraction) + delta / extent)
+                          .clamp(.22, .78);
+                },
+                onPanCancel: () => _guide.value = null,
+                onPanEnd: (_) {
+                  if (_guide.value case final value?) app.resizeSplit(value);
+                  _guide.value = null;
+                },
+                child: ColoredBox(
+                  color: c.deck,
+                  child: Center(
+                    child: ColoredBox(
+                      color: c.rule,
+                      child: SizedBox(
+                        width: vertical ? 1 : 21,
+                        height: vertical ? 21 : 1,
+                      ),
                     ),
                   ),
                 ),
@@ -837,23 +866,45 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ),
           ),
         );
-        if (vertical) {
-          return Row(
-            children: [
-              SizedBox(
-                width: extent * app.splitFraction,
-                child: _pane(primary),
-              ),
-              SizedBox(width: 6, height: double.infinity, child: grip),
-              Expanded(child: _pane(second, secondary: true)),
-            ],
-          );
-        }
-        return Column(
+        return Stack(
+          fit: StackFit.expand,
           children: [
-            SizedBox(height: extent * app.splitFraction, child: _pane(primary)),
-            SizedBox(height: 6, width: double.infinity, child: grip),
-            Expanded(child: _pane(second, secondary: true)),
+            Flex(
+              direction: vertical ? Axis.horizontal : Axis.vertical,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: vertical ? extent * app.splitFraction : null,
+                  height: vertical ? null : extent * app.splitFraction,
+                  child: _pane(primary),
+                ),
+                SizedBox(
+                  width: vertical ? 6 : null,
+                  height: vertical ? null : 6,
+                  child: grip,
+                ),
+                Expanded(child: _pane(second, secondary: true)),
+              ],
+            ),
+            ValueListenableBuilder<double?>(
+              valueListenable: _guide,
+              builder: (_, fraction, _) {
+                if (fraction == null) return const SizedBox.shrink();
+                final offset = extent * fraction + 2;
+                return Positioned(
+                  left: vertical ? offset : 0,
+                  top: vertical ? 0 : offset,
+                  width: vertical ? 2 : limits.maxWidth,
+                  height: vertical ? limits.maxHeight : 2,
+                  child: IgnorePointer(
+                    child: ColoredBox(
+                      key: const ValueKey('split-guide'),
+                      color: c.signal,
+                    ),
+                  ),
+                );
+              },
+            ),
           ],
         );
       },
@@ -1033,6 +1084,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     _trayImage?.dispose();
     FocusManager.instance.removeListener(_trackPane);
     _strip.dispose();
+    _guide.dispose();
     _paneKeys.clear();
     _tabKeys.clear();
     _filter.dispose();
