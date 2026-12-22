@@ -36,6 +36,10 @@ class DerminalTheme extends ThemeExtension<DerminalTheme> {
 
   LayoutSpec get layout => spec.layout;
   double get radius => spec.cornerRadius;
+  double get paneGutter => switch (spec.name) {
+    'Compact Pro' || 'High Contrast' => 0,
+    _ => 6,
+  };
   bool get dark => spec.isDark;
   Color get ink => spec.background;
   Color get deck => spec.surface;

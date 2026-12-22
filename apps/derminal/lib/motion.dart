@@ -34,6 +34,10 @@ class Motion extends InheritedWidget {
   static const out = Cubic(.23, 1, .32, 1);
   static const inOut = Cubic(.77, 0, .175, 1);
   static const drawer = Cubic(.32, .72, 0, 1);
+  static const offset = 8.0;
+  static const hover = Duration(milliseconds: 100);
+  static const stagger = Duration(milliseconds: 30);
+  static const successScale = .95;
   static const pressScale = .97;
   static const tooltipScale = .97;
   static const menuScale = .95;
