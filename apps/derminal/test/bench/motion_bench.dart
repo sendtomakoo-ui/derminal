@@ -150,6 +150,7 @@ Json _stats(String name, List<FrameTiming> frames) {
   Json distribution(Duration Function(FrameTiming) get) {
     final sorted = frames.map((f) => get(f).inMicroseconds).toList()..sort();
     return {
+      'medianMs': sorted[sorted.length ~/ 2] / 1000,
       'worstMs': sorted.last / 1000,
       'p99Ms': sorted[(sorted.length * .99).ceil() - 1] / 1000,
     };
@@ -161,7 +162,14 @@ Json _stats(String name, List<FrameTiming> frames) {
     'build': distribution((f) => f.buildDuration),
     'raster': distribution((f) => f.rasterDuration),
     'total': distribution((f) => f.totalSpan),
-    'over4.2ms': frames.where((f) => f.totalSpan.inMicroseconds > 4200).length,
+    // Build and raster run in parallel, so each has the whole frame budget.
+    'over4.2ms': frames
+        .where(
+          (f) =>
+              f.buildDuration.inMicroseconds > 4200 ||
+              f.rasterDuration.inMicroseconds > 4200,
+        )
+        .length,
   };
 }
 
