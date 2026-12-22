@@ -656,12 +656,22 @@ class _LandscapeBarsState extends State<_LandscapeBars>
       ),
       child: Scaffold(
         body: SafeArea(
+          // AppBar paints and sets the icon style behind the status bar.
+          top: false,
           child: Stack(
             children: [
               Column(
                 children: [
-                  if (!_editing) bars,
-                  Expanded(child: widget.pane),
+                  if (_editing) SizedBox(height: _layout.padding.top) else bars,
+                  Expanded(
+                    child: Builder(
+                      builder: (context) => MediaQuery.removePadding(
+                        context: context,
+                        removeTop: true,
+                        child: widget.pane,
+                      ),
+                    ),
+                  ),
                 ],
               ),
               if (_editing && !_fade.isDismissed)
