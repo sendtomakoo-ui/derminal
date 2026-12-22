@@ -23,6 +23,10 @@ void main() {
     ) async {
       final app = await openPhone(tester, terminal: true, reduced: reduced);
       await settled(tester);
+      await tester.pump(
+        Motion.panel,
+      ); // Flush the initial mobile grid debounce.
+      expect(app.host.sent('resize'), hasLength(1));
       app.host.messages.clear();
       final view = find.byType(TerminalView);
       final size = tester.getSize(view);

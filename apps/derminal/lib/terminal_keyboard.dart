@@ -100,10 +100,48 @@ class PhoneBar extends StatelessWidget {
       );
 }
 
+enum _Slot { viewport, deck }
+
+// The keyboard paints over the viewport until it settles. The delegate never
+// sees intermediate positions, so only the final grid can reach the host.
+class _DeckLayout extends MultiChildLayoutDelegate {
+  _DeckLayout(this.open);
+  final bool open;
+
+  @override
+  void performLayout(Size size) {
+    final keyboard = layoutChild(
+      _Slot.deck,
+      BoxConstraints(
+        minWidth: size.width,
+        maxWidth: size.width,
+        maxHeight: (size.height * .59).clamp(
+          kMinInteractiveDimension,
+          size.height,
+        ),
+      ),
+    );
+    final top = size.height - keyboard.height;
+    positionChild(_Slot.deck, Offset(0, top));
+    layoutChild(
+      _Slot.viewport,
+      BoxConstraints.tightFor(
+        width: size.width,
+        height: open ? top : size.height - kMinInteractiveDimension,
+      ),
+    );
+    positionChild(_Slot.viewport, Offset.zero);
+  }
+
+  @override
+  bool shouldRelayout(_DeckLayout oldDelegate) => oldDelegate.open != open;
+}
+
 class TerminalKeyboard extends StatefulWidget {
   const TerminalKeyboard({
     super.key,
     required this.terminal,
+    required this.viewport,
     required this.sessionFocus,
     required this.systemKeyboardVisible,
     required this.send,
@@ -113,6 +151,7 @@ class TerminalKeyboard extends StatefulWidget {
   });
 
   final Terminal terminal;
+  final Widget viewport;
   final FocusNode sessionFocus;
   final bool systemKeyboardVisible;
   final bool Function(String) send;
@@ -125,7 +164,31 @@ class TerminalKeyboard extends StatefulWidget {
 }
 
 class _TerminalKeyboardState extends State<TerminalKeyboard>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+  bool _committed = true;
+  bool _instantLayer = false;
+  late final _slide =
+      AnimationController(vsync: this, value: 1, duration: Motion.panel)
+        ..addStatusListener((status) {
+          if (status.isCompleted || status.isDismissed) {
+            setState(() => _committed = status.isCompleted);
+          }
+        });
+
+  void _toggleDeck() {
+    setState(() {
+      _shown = !_shown;
+      if (!_shown) _clear();
+      if (Motion.fromKeyboard || widget.systemKeyboardVisible) {
+        _slide.value = _shown ? 1 : 0;
+      } else if (_shown) {
+        _slide.forward();
+      } else {
+        _slide.reverse();
+      }
+    });
+  }
+
   KeyboardPreferences _prefs = const KeyboardPreferences();
   final _armed = <VtModifier>{};
   final _locked = <VtModifier>{};
@@ -167,6 +230,7 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
     }
     if (widget.systemKeyboardVisible && !oldWidget.systemKeyboardVisible) {
       _clear();
+      _slide.value = _shown ? 1 : 0;
     }
   }
 
@@ -283,7 +347,8 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
           '${modifier.label}: one-shot',
       if (_capsLock) 'Caps Lock: on',
     ];
-    return Material(
+    final reduced = Motion.reduced(context);
+    final deck = Material(
       color: colors.deck,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -293,10 +358,7 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
             _button(
               _shown ? 'Hide terminal keyboard' : 'Show terminal keyboard',
               icon: _shown ? Icons.keyboard_hide : Icons.keyboard_alt_outlined,
-              onPressed: () => setState(() {
-                _shown = !_shown;
-                if (!_shown) _clear();
-              }),
+              onPressed: _toggleDeck,
             ),
             _button(
               'Paste',
@@ -337,48 +399,116 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
                       }),
               ),
           ]),
-          if (_showKeys)
+          if (!widget.systemKeyboardVisible && (_shown || _committed))
             Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      child: Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          status.isEmpty ? 'Modifiers off' : status.join(' · '),
+              child: FadeTransition(
+                opacity: reduced ? _slide : kAlwaysCompleteAnimation,
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            status.isEmpty
+                                ? 'Modifiers off'
+                                : status.join(' · '),
+                          ),
                         ),
                       ),
-                    ),
-                    if (_full) ...[
-                      _scrollRow([
-                        for (final layer in KeyboardLayer.values.skip(2))
-                          _button(
-                            layer.label,
-                            toggled: _layer == layer,
-                            onPressed: () => setState(() {
-                              _stopRepeat();
-                              _layer = layer;
-                            }),
+                      if (_full) ...[
+                        _scrollRow([
+                          for (final layer in KeyboardLayer.values.skip(2))
+                            _button(
+                              layer.label,
+                              toggled: _layer == layer,
+                              onPressed: () => setState(() {
+                                _stopRepeat();
+                                _instantLayer = Motion.fromKeyboard;
+                                _layer = layer;
+                              }),
+                            ),
+                        ]),
+                        _scrollRow(
+                          _prefs
+                              .keys(KeyboardLayer.modifiers)
+                              .map(_key)
+                              .toList(),
+                        ),
+                        AnimatedSwitcher(
+                          duration: _instantLayer ? Duration.zero : Motion.fade,
+                          switchInCurve: Curves.ease,
+                          switchOutCurve: Curves.ease,
+                          transitionBuilder: (child, animation) =>
+                              FadeTransition(
+                                opacity: animation,
+                                alwaysIncludeSemantics: true,
+                                child: child,
+                              ),
+                          layoutBuilder: (current, previous) => Stack(
+                            children: [
+                              for (final old in previous)
+                                Positioned.fill(
+                                  child: ExcludeFocus(
+                                    child: ExcludeSemantics(
+                                      child: IgnorePointer(
+                                        child: SingleChildScrollView(
+                                          child: old,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ?current,
+                            ],
                           ),
-                      ]),
-                      _scrollRow(
-                        _prefs.keys(KeyboardLayer.modifiers).map(_key).toList(),
-                      ),
-                      _layerRows(_prefs.keys(_layer)),
-                    ] else
-                      _scrollRow(
-                        _prefs.keys(KeyboardLayer.core).map(_key).toList(),
-                      ),
-                  ],
+                          child: KeyedSubtree(
+                            key: ValueKey(_layer),
+                            child: _layerRows(_prefs.keys(_layer)),
+                          ),
+                        ),
+                      ] else
+                        _scrollRow(
+                          _prefs.keys(KeyboardLayer.core).map(_key).toList(),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
+        ],
+      ),
+    );
+    return ClipRect(
+      child: CustomMultiChildLayout(
+        delegate: _DeckLayout(_committed && !widget.systemKeyboardVisible),
+        children: [
+          LayoutId(id: _Slot.viewport, child: widget.viewport),
+          LayoutId(
+            id: _Slot.deck,
+            child: AnimatedBuilder(
+              animation: _slide,
+              child: deck,
+              builder: (context, child) {
+                final offset = reduced
+                    ? 0.0
+                    : 1 - Motion.drawer.transform(_slide.value);
+                // The toolbar stays reachable even when the keys are hidden.
+                return FractionalTranslation(
+                  translation: Offset(0, offset),
+                  child: Transform.translate(
+                    offset: Offset(0, -offset * kMinInteractiveDimension),
+                    child: child,
+                  ),
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
@@ -484,29 +614,40 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
         : modifier == VtModifier.meta
         ? 'Use with navigation or function keys. On its own, Meta sends nothing.'
         : null;
+    final signal = DerminalColors.of(context).signal;
+    final indicator = switch (value) {
+      'One-shot' => Border.all(color: signal, width: 2),
+      'Locked' || 'On' => Border(bottom: BorderSide(color: signal, width: 3)),
+      _ => null,
+    };
     final button = SizedBox.square(
       dimension: _prefs.keySize.toDouble(),
-      child: _button(
-        binding.key.spokenName,
-        label: label,
-        icon: switch (binding.key) {
-          VtKey.up => Icons.arrow_upward,
-          VtKey.down => Icons.arrow_downward,
-          VtKey.left => Icons.arrow_back,
-          VtKey.right => Icons.arrow_forward,
-          _ => null,
-        },
-        hint: hint,
-        value: value,
-        toggled: value == null ? null : value != 'Off',
-        // Keep the tooltip's touch gesture from taking over a held key.
-        tooltipTriggerMode: repeatable ? TooltipTriggerMode.manual : null,
-        onPressed: enabled ? () => _press(binding) : null,
-        onLongPress: modifier != null
-            ? () => _toggle(modifier, lock: true)
-            : repeat
-            ? () => _hold(binding)
-            : null,
+      child: DecoratedBox(
+        key: ValueKey('${binding.key.spokenName} indicator'),
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(border: indicator),
+        child: _button(
+          binding.key.spokenName,
+          label: label,
+          icon: switch (binding.key) {
+            VtKey.up => Icons.arrow_upward,
+            VtKey.down => Icons.arrow_downward,
+            VtKey.left => Icons.arrow_back,
+            VtKey.right => Icons.arrow_forward,
+            _ => null,
+          },
+          hint: hint,
+          value: value,
+          toggled: value == null ? null : value != 'Off',
+          // Keep the tooltip's touch gesture from taking over a held key.
+          tooltipTriggerMode: repeatable ? TooltipTriggerMode.manual : null,
+          onPressed: enabled ? () => _press(binding) : null,
+          onLongPress: modifier != null
+              ? () => _toggle(modifier, lock: true)
+              : repeat
+              ? () => _hold(binding)
+              : null,
+        ),
       ),
     );
     if (!repeat) return button;
@@ -547,6 +688,10 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
           onLongPress: onLongPress,
           style: TextButton.styleFrom(
             minimumSize: const Size(48, 48),
+            splashFactory: NoSplash.splashFactory,
+            animationDuration: Duration.zero,
+            foregroundBuilder: (_, _, child) => child!,
+            backgroundBuilder: (_, _, child) => child!,
             visualDensity: VisualDensity.standard,
             tapTargetSize: MaterialTapTargetSize.padded,
             padding: EdgeInsets.symmetric(horizontal: label != null ? 3 : 8),
@@ -567,6 +712,7 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
   @override
   void dispose() {
     widget.sessionFocus.removeListener(_onFocus);
+    _slide.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _stopRepeat();
     super.dispose();

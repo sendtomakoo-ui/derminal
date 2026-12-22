@@ -1533,27 +1533,19 @@ class _TerminalPaneState extends State<TerminalPane> {
             child: Focus.withExternalFocusNode(
               focusNode: _sessionFocus,
               child: LayoutBuilder(
-                builder: (context, bounds) => Column(
-                  children: [
-                    Expanded(child: terminal),
-                    if (active && bounds.maxHeight >= 96)
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: math.max(48.0, bounds.maxHeight * .59),
-                        ),
-                        child: TerminalKeyboard(
-                          key: ObjectKey(_bound),
-                          terminal: _bound,
-                          sessionFocus: _sessionFocus,
-                          systemKeyboardVisible: keyboard,
-                          send: _sendInput,
-                          onClipboardKey: _clipboardKey,
-                          onSystemKeyboard: _typeOnPhone,
-                          onPaste: _paste,
-                        ),
-                      ),
-                  ],
-                ),
+                builder: (context, bounds) => active && bounds.maxHeight >= 96
+                    ? TerminalKeyboard(
+                        key: ObjectKey(_bound),
+                        terminal: _bound,
+                        sessionFocus: _sessionFocus,
+                        systemKeyboardVisible: keyboard,
+                        send: _sendInput,
+                        onClipboardKey: _clipboardKey,
+                        onSystemKeyboard: _typeOnPhone,
+                        onPaste: _paste,
+                        viewport: terminal,
+                      )
+                    : terminal,
               ),
             ),
           )
