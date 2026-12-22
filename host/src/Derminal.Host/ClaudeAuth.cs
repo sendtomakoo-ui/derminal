@@ -16,7 +16,7 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    public async Task RunAsync(SessionManager sessions, Action<ClaudeAccount> report, CancellationToken cancellation)
+    public async Task RunAsync(SessionManager sessions, Func<bool> connected, Action<ClaudeAccount> report, CancellationToken cancellation)
     {
         // All three callbacks run under the session lock. Only the refresh flag crosses threads.
         var running = new HashSet<Guid>();
@@ -42,20 +42,31 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
         try
         {
             await Task.Yield();
-            string? cli = executable ?? ClaudeCommand.Find();
-            if (cli is not null)
-            {
-                log.Write($"claude_resolved {cli}");
-            }
-
-            string? command = cli is null ? null : await CommandAsync(cli, "auth status --help", StatusCommand, cancellation).ConfigureAwait(false);
+            string? cli = null;
+            string? command = null;
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             var due = DateTimeOffset.MinValue;
             do
             {
+                if (!connected())
+                {
+                    due = DateTimeOffset.MinValue;
+                    continue;
+                }
+
                 if (Interlocked.Exchange(ref refresh, 0) == 0 && _clock.GetUtcNow() < due)
                 {
                     continue;
+                }
+
+                if (cli is null && (cli = executable ?? ClaudeCommand.Find()) is not null)
+                {
+                    log.Write($"claude_resolved {cli}");
+                }
+
+                if (cli is not null)
+                {
+                    command ??= await CommandAsync(cli, "auth status --help", StatusCommand, cancellation).ConfigureAwait(false);
                 }
 
                 var account = cli is null || command is null ? null : await CommandAsync(cli, command, ParseStatus, cancellation).ConfigureAwait(false);
@@ -69,6 +80,37 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
         {
             // Host shutdown cancels both an active check and the refresh timer.
         }
+    }
+
+    public async Task<Version?> VersionAsync(CancellationToken cancellation)
+    {
+        string? cli = executable ?? ClaudeCommand.Find();
+        if (cli is null)
+        {
+            return null;
+        }
+
+        if (cli.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var info = FileVersionInfo.GetVersionInfo(cli);
+                if (info.ProductName == "Claude Code" && Version.TryParse(info.FileVersion, out var version))
+                {
+                    return version;
+                }
+            }
+            catch (Exception ex) when (ex is Win32Exception or IOException or UnauthorizedAccessException)
+            {
+                // The CLI may be changing during an update. Try the bounded probe below.
+            }
+        }
+
+        return await CommandAsync(cli, "--version", static (code, output) =>
+        {
+            string text = System.Text.Encoding.UTF8.GetString(output.Span).Trim();
+            return code == 0 && Version.TryParse(text.Split(' ', 2)[0], out var version) ? version : null;
+        }, cancellation, timeoutSeconds: 2).ConfigureAwait(false);
     }
 
     private static string? StatusCommand(int code, ReadOnlyMemory<byte> output)
@@ -120,9 +162,9 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
     }
 
     private async Task<T?> CommandAsync<T>(string cli, string arguments, Func<int, ReadOnlyMemory<byte>, T?> parse,
-        CancellationToken cancellation) where T : class
+        CancellationToken cancellation, int timeoutSeconds = 5) where T : class
     {
-        bool script = cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase);
+        bool script = ClaudeCommand.IsScript(cli);
         if (script && cli.Contains('%', StringComparison.Ordinal))
         {
             log.Write("claude_auth_invalid_path");
@@ -142,6 +184,11 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
                 RedirectStandardError = true,
             },
         };
+        if (script)
+        {
+            process.StartInfo.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+
         cancellation.ThrowIfCancellationRequested();
         byte[] buffer = new byte[64 * 1024 + 1];
         try
@@ -155,7 +202,7 @@ internal sealed partial class ClaudeAuth(HostLog log, TimeProvider? clock = null
                 var read = stdout.BaseStream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellation).AsTask();
                 var drain = stderr.BaseStream.CopyToAsync(Stream.Null, cancellation);
                 await Task.WhenAll(read, drain, process.WaitForExitAsync(cancellation))
-                    .WaitAsync(TimeSpan.FromSeconds(5), cancellation).ConfigureAwait(false);
+                    .WaitAsync(TimeSpan.FromSeconds(timeoutSeconds), cancellation).ConfigureAwait(false);
                 int size = await read.ConfigureAwait(false);
                 if (size == buffer.Length)
                 {

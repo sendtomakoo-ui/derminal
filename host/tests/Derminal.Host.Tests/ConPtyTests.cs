@@ -35,8 +35,10 @@ public sealed partial class ConPtyTests
             await using (var pty = StartWithRedirectedParent(executable,
                 $"\"{executable}\" -NoProfile -NonInteractive -EncodedCommand {encoded}", directory.FullName, ring))
             {
-                Assert.Null(await pty.WriteAsync(Guid.NewGuid(), "fixture input\r"u8.ToArray(), static () => true)
-                    .WaitAsync(TimeSpan.FromSeconds(10)));
+                var result = await pty.WriteAsync(Guid.NewGuid(), "fixture input\r"u8.ToArray(), static () => true)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Null(result.Error);
+                Assert.True(result.Written);
                 exit = await pty.Exited.WaitAsync(TimeSpan.FromSeconds(10));
             }
 
@@ -63,7 +65,9 @@ public sealed partial class ConPtyTests
             string shim = Path.Combine(directory.FullName, "O'Brien Claude.cmd");
             File.WriteAllText(shim, """
                 @echo off
-                if defined DERMINAL_HOOK_TOKEN exit /b 42
+                if not defined DERMINAL_HOOK_TOKEN exit /b 42
+                if not defined DERMINAL_SID exit /b 42
+                if not defined DERMINAL_HOOK_PORT exit /b 42
                 "%~dp0claude.exe" /d /q /c "set /p reply= <CONIN$"
                 """);
             using var store = new HostStore(":memory:");
@@ -81,8 +85,6 @@ public sealed partial class ConPtyTests
                 Assert.Equal("unknown", created.Activity);
                 Assert.Null(created.ClaudeSessionId);
                 Assert.Equal(ApprovedDirectory.Resolve(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), created.Cwd);
-                sessions.Hook(sid, "SessionStart", JsonSerializer.SerializeToElement(new { session_id = Guid.NewGuid() }));
-                Assert.Null(Assert.Single(sessions.List()).ClaudeSessionId);
 
                 // A slow profile may finish loading after the first process poll.
                 var first = await updates.Reader.ReadAsync(timeout.Token);
@@ -92,9 +94,17 @@ public sealed partial class ConPtyTests
                 }
 
                 Assert.Equal("claude", first.Activity);
+                var id = Guid.NewGuid();
+                var payload = JsonSerializer.SerializeToElement(new { session_id = id });
+                sessions.Hook(sid, "SessionStart", payload);
+                Assert.Equal(id, (await updates.Reader.ReadAsync(timeout.Token)).ClaudeSessionId);
+                sessions.Hook(sid, "PermissionRequest", payload);
+                Assert.Equal("approval", (await updates.Reader.ReadAsync(timeout.Token)).Status);
                 await Input("done");
                 var prompt = await updates.Reader.ReadAsync(timeout.Token);
                 Assert.Equal("powershell", prompt.Activity);
+                Assert.Equal("running", prompt.Status);
+                Assert.Equal(id, prompt.ClaudeSessionId);
                 Assert.True(HookStatus.IsLive(prompt.Status));
                 Assert.Equal(sid, prompt.Sid);
                 await Input("& '" + shim.Replace("'", "''", StringComparison.Ordinal) + "'");

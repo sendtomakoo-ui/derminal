@@ -124,10 +124,10 @@ internal sealed class ConPty : IAsyncDisposable
         }
     }
 
-    public Task<string?> WriteAsync(Guid id, byte[] bytes, Func<bool> allowed)
+    public Task<(string? Error, bool Written)> WriteAsync(Guid id, byte[] bytes, Func<bool> allowed)
     {
-        var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        return _writes.Writer.TryWrite(new(id, bytes, allowed, result)) ? result.Task : Task.FromResult<string?>("input_busy");
+        var result = new TaskCompletionSource<(string?, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _writes.Writer.TryWrite(new(id, bytes, allowed, result)) ? result.Task : Task.FromResult<(string?, bool)>(("input_busy", false));
     }
 
     public bool Resize(short cols, short rows)
@@ -266,6 +266,7 @@ internal sealed class ConPty : IAsyncDisposable
         await foreach (var input in _writes.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             string? failure = null;
+            bool written = false;
             if (!input.Allowed())
             {
                 failure = Exited.IsCompleted ? "not_running" : "not_controller";
@@ -274,7 +275,11 @@ internal sealed class ConPty : IAsyncDisposable
             {
                 try
                 {
-                    dedupe.Apply(input.Id, () => _input.Write(input.Bytes));
+                    dedupe.Apply(input.Id, () =>
+                    {
+                        _input.Write(input.Bytes);
+                        written = true;
+                    });
                 }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
@@ -282,14 +287,14 @@ internal sealed class ConPty : IAsyncDisposable
                 }
             }
 
-            input.Result.TrySetResult(failure);
+            input.Result.TrySetResult((failure, written));
         }
     }
 
     private static Task<T> Dedicated<T>(Func<T> run) => Task.Factory.StartNew(run, CancellationToken.None,
         TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private sealed record PendingInput(Guid Id, byte[] Bytes, Func<bool> Allowed, TaskCompletionSource<string?> Result);
+    private sealed record PendingInput(Guid Id, byte[] Bytes, Func<bool> Allowed, TaskCompletionSource<(string?, bool)> Result);
 }
 
 internal static partial class Native

@@ -311,7 +311,8 @@ public sealed partial class WssIntegrationTests
             new { t = "create", mode, id, cwd = host.DirectoryPath },
             new { t = "create", mode, id, resume = true },
             new { t = "create", mode, id, claudeSessionId = Guid.NewGuid() },
-            new { t = "resume", mode, id, cwd = host.DirectoryPath, claudeSessionId = Guid.NewGuid() },
+            new { t = "resume", mode, id, cwd = host.DirectoryPath },
+            new { t = "resume", mode, id, claudeSessionId = Guid.NewGuid() },
         })
         {
             await phone.SendAsync(request);
@@ -618,7 +619,7 @@ public sealed partial class WssIntegrationTests
             _store = new(Path.Combine(DirectoryPath, "derminal.db"));
             seed?.Invoke(_store);
             var log = new HostLog(DirectoryPath);
-            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath));
+            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath), new ClaudeDiscovery(DirectoryPath));
             string certPath = Path.Combine(DirectoryPath, "cert.pfx.dpapi");
             using var generated = HostFiles.LoadCertificate(certPath);
             _certificate = HostFiles.LoadCertificate(certPath);
@@ -629,6 +630,7 @@ public sealed partial class WssIntegrationTests
             _local = _server.Local();
         }
 
+        public SessionManager Sessions => _sessions;
         public TestClock Clock { get; } = new();
         public string DirectoryPath => _directory.FullName;
         public CancellationToken Cancellation => _lifetime.Token;
@@ -746,7 +748,7 @@ public sealed partial class WssIntegrationTests
                 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$PID | Set-Content -Encoding Ascii child.tmp; Move-Item child.tmp child.pid; Start-Sleep 30"
                 """.ReplaceLineEndings(), Encoding.ASCII);
             var auth = new ClaudeAuth(new HostLog(DirectoryPath), Clock, cli, () => keyPresent);
-            _monitor = auth.RunAsync(_sessions, account =>
+            _monitor = auth.RunAsync(_sessions, _protocol.HasAuthenticatedClients, account =>
             {
                 _protocol.UpdateAccount(account);
                 _checked.Release();

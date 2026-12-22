@@ -97,10 +97,16 @@ public sealed class StreamTests
         await using var pty = ConPty.Start(cmd, $"\"{cmd}\" /d /q /c \"set /p reply= <CONIN$\"", Path.GetTempPath(),
             ClaudeCommand.EnvironmentBlock(Guid.NewGuid(), 0, []), 80, 24, static (_, _) => { });
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        Assert.Equal("not_controller", await pty.WriteAsync(Guid.NewGuid(), [], static () => false).WaitAsync(timeout.Token));
-        Assert.Null(await pty.WriteAsync(Guid.NewGuid(), "done\r"u8.ToArray(), static () => true).WaitAsync(timeout.Token));
+        var rejected = await pty.WriteAsync(Guid.NewGuid(), [], static () => false).WaitAsync(timeout.Token);
+        Assert.Equal("not_controller", rejected.Error);
+        Assert.False(rejected.Written);
+        var accepted = await pty.WriteAsync(Guid.NewGuid(), "done\r"u8.ToArray(), static () => true).WaitAsync(timeout.Token);
+        Assert.Null(accepted.Error);
+        Assert.True(accepted.Written);
         await pty.Exited.WaitAsync(timeout.Token);
-        Assert.Equal("not_running", await pty.WriteAsync(Guid.NewGuid(), [], static () => false).WaitAsync(timeout.Token));
+        var exited = await pty.WriteAsync(Guid.NewGuid(), [], static () => false).WaitAsync(timeout.Token);
+        Assert.Equal("not_running", exited.Error);
+        Assert.False(exited.Written);
     }
 
     private sealed class CaptureSocket(Action? onFirstSend = null) : WebSocket

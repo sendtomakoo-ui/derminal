@@ -108,7 +108,7 @@ internal sealed class HostStore : IDisposable
         INSERT INTO sessions(sid, claude_session_id, metadata) VALUES($sid, $claude, $metadata)
         ON CONFLICT(sid) DO UPDATE SET claude_session_id=excluded.claude_session_id, metadata=excluded.metadata
         """, ("$sid", item.Sid), ("$claude", item.ClaudeSessionId),
-        ("$metadata", JsonSerializer.Serialize(item with { Controller = null, ControllerConnectionId = null, Offset = 0 }, WireJson.Options)));
+        ("$metadata", JsonSerializer.Serialize(item with { Controller = null, ControllerConnectionId = null, ControllerName = null, Offset = 0 }, WireJson.Options)));
 
     public void Remove(Guid sid) => Execute("DELETE FROM sessions WHERE sid=$sid", ("$sid", sid));
 
@@ -163,6 +163,15 @@ internal sealed class HostStore : IDisposable
             using var query = Command("SELECT read_only, secret FROM devices WHERE device_id=$id", ("$id", deviceId));
             using var rows = query.ExecuteReader();
             return rows.Read() ? (rows.GetBoolean(0), HostFiles.Decrypt(rows.GetFieldValue<byte[]>(1))) : null;
+        }
+    }
+
+    public string? DeviceName(Guid deviceId)
+    {
+        lock (_gate)
+        {
+            using var query = Command("SELECT device_name FROM devices WHERE device_id=$id", ("$id", deviceId));
+            return query.ExecuteScalar() as string;
         }
     }
 
@@ -225,11 +234,14 @@ internal sealed class HostStore : IDisposable
         }
     }
 
-    public AuditItem[] AuditLog(int limit)
+    public AuditItem[] AuditLog(int limit, long? before = null)
     {
         lock (_gate)
         {
-            using var query = Command("SELECT id, at, event, device_id, sid, ip FROM audit ORDER BY id DESC LIMIT $limit", ("$limit", limit));
+            using var query = Command("""
+                SELECT id, at, event, device_id, sid, ip FROM audit
+                WHERE $before IS NULL OR id < $before ORDER BY id DESC LIMIT $limit
+                """, ("$before", before), ("$limit", limit));
             using var rows = query.ExecuteReader();
             var items = new List<AuditItem>();
             while (rows.Read())
@@ -273,4 +285,4 @@ internal sealed record SessionItem(Guid Sid, [property: JsonIgnore(Condition = J
     string Title, string Cwd, string Group, bool Pinned,
     string Kind, string Status, DateTimeOffset StartedAt, DateTimeOffset LastActivityAt, int? ExitCode,
     string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset, string? Reason = null,
-    Guid? ControllerConnectionId = null, string? Activity = null);
+    Guid? ControllerConnectionId = null, string? Activity = null, string? ControllerName = null);

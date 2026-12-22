@@ -8,10 +8,11 @@ internal static class HookStatus
     public static string? Map(string @event, string? notification) => @event switch
     {
         "SessionStart" => "running",
-        "UserPromptSubmit" or "PreToolUse" => "working",
+        "UserPromptSubmit" or "PreToolUse" or "PostToolUse" or "PostToolUseFailure" => "working",
+        "PermissionRequest" => "approval",
         "Notification" when notification == "permission_prompt" => "approval",
-        "Notification" when notification == "idle_prompt" => "waiting",
-        "Stop" => "waiting",
+        "Notification" when notification is "idle_prompt" or "elicitation_dialog" or "elicitation_url_dialog" => "waiting",
+        "Stop" or "StopFailure" or "Interrupt" => "waiting",
         _ => null,
     };
 
