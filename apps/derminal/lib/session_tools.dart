@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'session_names.dart';
 import 'theme.dart';
@@ -17,7 +18,7 @@ Future<bool> confirmAction(
   String message,
   String action,
 ) async =>
-    await showDialog<bool>(
+    await appDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: Text(title),
@@ -92,7 +93,7 @@ Future<void> newSession(BuildContext context, AppState app) async {
   final labels = GlobalKey<FormState>();
   String? title;
   String? group;
-  final choice = await showDialog<_Start>(
+  final choice = await appDialog<_Start>(
     context: context,
     builder: (dialog) => ListenableBuilder(
       listenable: app,
@@ -175,6 +176,7 @@ Future<void> newSession(BuildContext context, AppState app) async {
   }
   final String? directory;
   if (app.desktop) {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     try {
       directory = await getDirectoryPath(
         confirmButtonText: 'Start session here',
@@ -185,12 +187,13 @@ Future<void> newSession(BuildContext context, AppState app) async {
           const SnackBar(
             content: Text('DERMINAL could not open the folder picker.'),
           ),
+          snackBarAnimationStyle: notice,
         );
       }
       return;
     }
   } else {
-    directory = await showDialog<String>(
+    directory = await appDialog<String>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('Choose a project folder'),
@@ -271,7 +274,7 @@ Future<void> editSession(
   required bool group,
 }) async {
   if (!app.canWrite) return;
-  final value = await showDialog<String>(
+  final value = await appDialog<String>(
     context: context,
     builder: (_) => _SessionLabelDialog(
       group: group,
@@ -332,6 +335,7 @@ void resumeSession(AppState app, Session session) {
 Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
   final handle = app.terminalFor(sid);
   if (handle == null) return;
+  final notice = Motion.native(context, Motion.snackbarStyle);
   try {
     final location = await getSaveLocation(
       suggestedName: 'derminal-output.txt',
@@ -353,12 +357,15 @@ Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
           : output,
     );
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('DERMINAL saved output.')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('DERMINAL saved output.')),
+      snackBarAnimationStyle: notice,
+    );
   } catch (_) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('DERMINAL could not save the output.')),
+      snackBarAnimationStyle: notice,
     );
   }
 }
@@ -380,6 +387,7 @@ class SessionActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<_SessionAction>(
+    popUpAnimationStyle: Motion.popupStyle(context),
     tooltip: app.canWrite ? 'Session actions' : 'Output actions',
     enabled: !app.locked && (app.canWrite || app.desktop || onFind != null),
     icon: const Icon(Icons.more_horiz, size: 18),
@@ -874,7 +882,7 @@ String _time(DateTime stamp) {
 Future<void> showDiscovery(BuildContext context, AppState app) async {
   app.refreshDiscovery();
   try {
-    await showDialog<void>(
+    await appDialog<void>(
       context: context,
       builder: (_) => _PanelDialog(
         title: 'Discovered sessions',
@@ -890,6 +898,33 @@ Future<void> showDiscovery(BuildContext context, AppState app) async {
   }
 }
 
+// Diff host identities, not list positions or filtered rows. Scrolling a lazy
+// list or clearing a filter must not replay an entrance on an existing row.
+class _IncomingRows {
+  Set<Object>? _previous;
+  Set<Object> _added = const {};
+
+  void update(Iterable<Object> ids) {
+    final current = ids.toSet();
+    final old = _previous;
+    _added = old == null ? const {} : current.difference(old);
+    _previous = current;
+    if (_added.isNotEmpty) {
+      // Unbuilt rows should appear immediately when scrolled into view later.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _added = const {});
+    }
+  }
+
+  Widget row(Object id, Widget child) => TweenAnimationBuilder<double>(
+    key: ValueKey(id),
+    duration: Motion.fade,
+    curve: Curves.ease,
+    tween: Tween(begin: _added.contains(id) ? 0 : 1, end: 1),
+    child: child,
+    builder: (_, opacity, child) => Opacity(opacity: opacity, child: child),
+  );
+}
+
 class DiscoveryPanel extends StatefulWidget {
   const DiscoveryPanel({super.key, required this.app});
   final AppState app;
@@ -899,6 +934,14 @@ class DiscoveryPanel extends StatefulWidget {
 }
 
 class _DiscoveryPanelState extends State<DiscoveryPanel> {
+  final _incoming = _IncomingRows();
+  Object _foundId(Json row, bool saved) => (
+    saved,
+    row['claudeSessionId'] ??
+        row['sessionId'] ??
+        row['id'] ??
+        (_name(row), row['cwd']),
+  );
   AppState get app => widget.app;
   final _filter = TextEditingController();
 
@@ -944,6 +987,11 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
     final disconnected = app.sessions.values
         .where((s) => app.shownStatus(s) == SessionStatus.disconnected)
         .toList();
+    _incoming.update([
+      ...app.sessions.keys,
+      for (final row in app.external) _foundId(row, false),
+      for (final row in app.resumable) _foundId(row, true),
+    ]);
     return Column(
       children: [
         Padding(
@@ -979,11 +1027,14 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
                 itemCount: live.length,
                 itemBuilder: (_, index) {
                   final session = live[index];
-                  return ListTile(
-                    title: Text(session.title),
-                    subtitle: session.cwd == null ? null : Text(session.cwd!),
-                    trailing: StatusPill(session.status),
-                    onTap: () => _openDiscovered(context, app, session.sid),
+                  return _incoming.row(
+                    session.sid,
+                    ListTile(
+                      title: Text(session.title),
+                      subtitle: session.cwd == null ? null : Text(session.cwd!),
+                      trailing: StatusPill(session.status),
+                      onTap: () => _openDiscovered(context, app, session.sid),
+                    ),
                   );
                 },
               ),
@@ -1042,19 +1093,22 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
                 itemCount: disconnected.length,
                 itemBuilder: (_, index) {
                   final session = disconnected[index];
-                  return ListTile(
-                    title: Text(session.title),
-                    subtitle: session.cwd == null ? null : Text(session.cwd!),
-                    trailing: canResumeSession(app, session)
-                        ? TextButton(
-                            onPressed: () {
-                              resumeSession(app, session);
-                              Navigator.pop(context);
-                            },
-                            child: const Text('Resume'),
-                          )
-                        : null,
-                    onTap: () => _openDiscovered(context, app, session.sid),
+                  return _incoming.row(
+                    session.sid,
+                    ListTile(
+                      title: Text(session.title),
+                      subtitle: session.cwd == null ? null : Text(session.cwd!),
+                      trailing: canResumeSession(app, session)
+                          ? TextButton(
+                              onPressed: () {
+                                resumeSession(app, session);
+                                Navigator.pop(context);
+                              },
+                              child: const Text('Resume'),
+                            )
+                          : null,
+                      onTap: () => _openDiscovered(context, app, session.sid),
+                    ),
                   );
                 },
               ),
@@ -1087,29 +1141,32 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
       if (resume) ?_date(entry),
       if (text(entry['status']) case final String status) status,
     ];
-    return Builder(
-      builder: (context) => ListTile(
-        title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
-        subtitle: meta.isEmpty
-            ? null
-            : Text(
-                meta.join('\n'),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-        trailing: resume && canResume(app, id, cwd)
-            ? TextButton(
-                onPressed: () {
-                  if (!canResume(app, id, cwd)) return;
-                  app.requestSession('resume', {
-                    'claudeSessionId': id,
-                    'cwd': cwd,
-                  });
-                  Navigator.pop(context);
-                },
-                child: const Text('Resume'),
-              )
-            : null,
+    return _incoming.row(
+      _foundId(entry, resume),
+      Builder(
+        builder: (context) => ListTile(
+          title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: meta.isEmpty
+              ? null
+              : Text(
+                  meta.join('\n'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+          trailing: resume && canResume(app, id, cwd)
+              ? TextButton(
+                  onPressed: () {
+                    if (!canResume(app, id, cwd)) return;
+                    app.requestSession('resume', {
+                      'claudeSessionId': id,
+                      'cwd': cwd,
+                    });
+                    Navigator.pop(context);
+                  },
+                  child: const Text('Resume'),
+                )
+              : null,
+        ),
       ),
     );
   }
@@ -1142,7 +1199,7 @@ class _NoEntries extends StatelessWidget {
 }
 
 Future<void> showDetails(BuildContext context, AppState app, Session session) =>
-    showDialog<void>(
+    appDialog<void>(
       context: context,
       builder: (_) => _PanelDialog(
         title: 'Session details',
@@ -1163,7 +1220,7 @@ Future<void> showSettings(BuildContext context, AppState app) {
     app.request('devices');
     app.loadAudit();
   }
-  return showDialog<void>(
+  return appDialog<void>(
     context: context,
     builder: (_) => _PanelDialog(
       title: 'Settings',
@@ -1216,9 +1273,44 @@ class _FontSliderState extends State<_FontSlider> {
   }
 }
 
-class _Settings extends StatelessWidget {
+class _Settings extends StatefulWidget {
   const _Settings({required this.app});
   final AppState app;
+
+  @override
+  State<_Settings> createState() => _SettingsState();
+}
+
+class _SettingsTabs extends TabController {
+  _SettingsTabs({required super.vsync})
+    : super(length: 3, animationDuration: Motion.tab);
+  bool reduced = false;
+  Key? contentKey;
+
+  @override
+  void animateTo(int value, {Duration? duration, Curve curve = Curves.ease}) {
+    final keyboard = Motion.fromKeyboard;
+    // A zero duration alone would still reverse an outgoing switcher child.
+    if (keyboard && value != index) contentKey = UniqueKey();
+    super.animateTo(
+      value,
+      duration: keyboard || reduced ? Duration.zero : Motion.tab,
+      curve: Motion.inOut,
+    );
+  }
+}
+
+class _SettingsState extends State<_Settings>
+    with SingleTickerProviderStateMixin {
+  AppState get app => widget.app;
+  late final _tabs = _SettingsTabs(vsync: this);
+  final _pairedRows = _IncomingRows();
+
+  @override
+  void dispose() {
+    if (app.desktop) _tabs.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1387,29 +1479,58 @@ class _Settings extends StatelessWidget {
       ],
     );
     if (!app.desktop) return prefs;
-    return DefaultTabController(
-      length: 3,
-      child: Column(
-        children: [
-          const TabBar(
-            tabs: [
-              Tab(text: 'Preferences'),
-              Tab(text: 'Devices'),
-              Tab(text: 'Audit log'),
-            ],
-          ),
-          const Divider(),
-          Expanded(
-            child: TabBarView(
-              children: [
-                prefs,
-                _devices(context),
-                _AuditLog(app: app),
-              ],
+    _tabs.reduced = Motion.reduced(context);
+    _pairedRows.update(
+      app.devices
+          .map((d) => text(d['deviceId'] ?? d['id']))
+          .whereType<String>(),
+    );
+    return Column(
+      children: [
+        TabBar(
+          controller: _tabs,
+          indicatorAnimation: TabIndicatorAnimation.linear,
+          tabs: const [
+            Tab(text: 'Preferences'),
+            Tab(text: 'Devices'),
+            Tab(text: 'Audit log'),
+          ],
+        ),
+        const Divider(),
+        Expanded(
+          child: ListenableBuilder(
+            listenable: _tabs,
+            builder: (context, _) => AnimatedSwitcher(
+              key: _tabs.contentKey,
+              duration: Motion.viewFade,
+              switchInCurve: Curves.ease,
+              switchOutCurve: Curves.ease,
+              layoutBuilder: (current, outgoing) => Stack(
+                fit: StackFit.expand,
+                children: [
+                  for (final page in [...outgoing, ?current])
+                    ExcludeFocus(
+                      key: page.key,
+                      excluding: page != current,
+                      child: IgnorePointer(
+                        ignoring: page != current,
+                        child: page,
+                      ),
+                    ),
+                ],
+              ),
+              child: KeyedSubtree(
+                key: ValueKey(_tabs.index),
+                child: switch (_tabs.index) {
+                  0 => prefs,
+                  1 => _devices(context),
+                  _ => _AuditLog(app: app),
+                },
+              ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -1419,6 +1540,7 @@ class _Settings extends StatelessWidget {
   }
 
   Future<void> _addDirectory(BuildContext context) async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     try {
       final path = await getDirectoryPath(confirmButtonText: 'Approve folder');
       if (path != null &&
@@ -1433,6 +1555,7 @@ class _Settings extends StatelessWidget {
           const SnackBar(
             content: Text('DERMINAL could not open the folder picker.'),
           ),
+          snackBarAnimationStyle: notice,
         );
       }
     }
@@ -1456,44 +1579,52 @@ class _Settings extends StatelessWidget {
               : 'The host has not sent the device list.',
         ),
       for (final device in app.devices)
-        if (text(device['deviceId'] ?? device['id']) case final String id) ...[
-          const Divider(),
-          ListTile(
-            title: Text(text(device['deviceName'] ?? device['name']) ?? id),
-            subtitle: text(device['platform']) == null
-                ? null
-                : Text(text(device['platform'])!),
-            trailing: TextButton(
-              onPressed: app.online
-                  ? () async {
-                      if (await confirmAction(
-                        context,
-                        'Revoke device access?',
-                        'This device will disconnect. Pair it again to restore access.',
-                        'Revoke',
-                      )) {
-                        app.request('revoke', {'deviceId': id});
-                        app.request('devices');
-                      }
-                    }
-                  : null,
-              child: const Text('Revoke'),
+        if (text(device['deviceId'] ?? device['id']) case final String id)
+          _pairedRows.row(
+            id,
+            Column(
+              children: [
+                const Divider(),
+                ListTile(
+                  title: Text(
+                    text(device['deviceName'] ?? device['name']) ?? id,
+                  ),
+                  subtitle: text(device['platform']) == null
+                      ? null
+                      : Text(text(device['platform'])!),
+                  trailing: TextButton(
+                    onPressed: app.online
+                        ? () async {
+                            if (await confirmAction(
+                              context,
+                              'Revoke device access?',
+                              'This device will disconnect. Pair it again to restore access.',
+                              'Revoke',
+                            )) {
+                              app.request('revoke', {'deviceId': id});
+                              app.request('devices');
+                            }
+                          }
+                        : null,
+                    child: const Text('Revoke'),
+                  ),
+                ),
+                SwitchListTile(
+                  title: const Text('Read-only access'),
+                  value: device['readOnly'] == true,
+                  onChanged: app.online
+                      ? (value) {
+                          app.request('set_readonly', {
+                            'deviceId': id,
+                            'value': value,
+                          });
+                          app.request('devices');
+                        }
+                      : null,
+                ),
+              ],
             ),
           ),
-          SwitchListTile(
-            title: const Text('Read-only access'),
-            value: device['readOnly'] == true,
-            onChanged: app.online
-                ? (value) {
-                    app.request('set_readonly', {
-                      'deviceId': id,
-                      'value': value,
-                    });
-                    app.request('devices');
-                  }
-                : null,
-          ),
-        ],
     ],
   );
 }
@@ -1507,6 +1638,17 @@ class _AuditLog extends StatefulWidget {
 }
 
 class _AuditLogState extends State<_AuditLog> {
+  final _incoming = _IncomingRows();
+  Object _identity(Json row) =>
+      row['id'] ??
+      row['seq'] ??
+      (
+        row['timestamp'] ?? row['at'] ?? row['createdAt'],
+        _eventLabel(row),
+        row['details'],
+        row['deviceId'],
+        row['sid'],
+      );
   final _filter = TextEditingController();
   String? _event;
   String? _client;
@@ -1574,6 +1716,7 @@ class _AuditLogState extends State<_AuditLog> {
     final app = widget.app;
     final gap = DerminalTheme.of(context).layout.spacing;
     final query = _filter.text.trim().toLowerCase();
+    _incoming.update(app.audit.map(_identity));
     final records = app.audit
         .where(
           (record) =>
@@ -1650,10 +1793,13 @@ class _AuditLogState extends State<_AuditLog> {
           itemCount: records.length,
           itemBuilder: (_, index) {
             final record = records[index];
-            return ListTile(
-              dense: true,
-              title: Text(_eventLabel(record)),
-              subtitle: Text(_details(record)),
+            return _incoming.row(
+              _identity(record),
+              ListTile(
+                dense: true,
+                title: Text(_eventLabel(record)),
+                subtitle: Text(_details(record)),
+              ),
             );
           },
         ),
@@ -1669,15 +1815,14 @@ class _AuditLogState extends State<_AuditLog> {
   }
 }
 
-Future<void> showPairing(BuildContext context, AppState app) =>
-    showDialog<void>(
-      context: context,
-      builder: (_) => _PanelDialog(
-        title: 'Pair a device',
-        width: 490,
-        child: _Pairing(app: app),
-      ),
-    );
+Future<void> showPairing(BuildContext context, AppState app) => appDialog<void>(
+  context: context,
+  builder: (_) => _PanelDialog(
+    title: 'Pair a device',
+    width: 490,
+    child: _Pairing(app: app),
+  ),
+);
 
 class _Pairing extends StatefulWidget {
   const _Pairing({required this.app});

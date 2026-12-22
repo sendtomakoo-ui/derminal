@@ -17,6 +17,37 @@ double _fade(WidgetTester tester, Finder target) => tester
     .value;
 
 void main() {
+  testWidgets('phone approval bar leaves the last cursor row visible', (
+    tester,
+  ) async {
+    final app = await openPhone(tester, terminal: true);
+    await settled(tester);
+    await tester.pump(Motion.panel);
+    final terminal = app.currentTerminal!.terminal;
+    terminal.write('\x1b[999;1H');
+    app.update(first, state: 'approval');
+    await settled(tester);
+    expect(terminal.buffer.cursorY, terminal.viewHeight - 1);
+    final view = find.byType(TerminalView);
+    final grid = tester.getRect(view);
+    final cursor = tester.state<TerminalViewState>(view).globalCursorRect;
+    final row = Rect.fromLTRB(grid.left, cursor.top, grid.right, cursor.bottom);
+    final bar = tester.getRect(
+      find
+          .ancestor(
+            of: find.text('Answer the approval prompt.'),
+            matching: find.byType(Material),
+          )
+          .first,
+    );
+    expect(grid.contains(row.center), isTrue);
+    expect(
+      bar.overlaps(row),
+      isFalse,
+      reason: 'approval $bar, cursor row $row',
+    );
+  });
+
   for (final reduced in [false, true]) {
     testWidgets('phone bars overlay the grid, reduced=$reduced', (
       tester,

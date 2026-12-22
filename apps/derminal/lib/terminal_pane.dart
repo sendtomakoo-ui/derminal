@@ -14,6 +14,7 @@ import 'package:xterm/src/ui/input_map.dart';
 import 'package:xterm/xterm.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
 import 'terminal_keyboard.dart';
@@ -91,7 +92,8 @@ class _TerminalPaneState extends State<TerminalPane> {
   int _hit = -1;
   double? _pinchStart;
   double _pinchFont = 14;
-  double? _pinchPreview;
+  final _pinchPreview = ValueNotifier<double?>(null);
+  final _cursorLow = ValueNotifier(false);
   bool _restoring = false;
   int _inputEpoch = 0;
   int _lockEpoch = 0;
@@ -147,6 +149,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   void initState() {
     super.initState();
     _bound = handle.terminal..addListener(_terminalChanged);
+    _cursorLow.value = _cursorInLowerHalf;
     _selected = app.selected;
     _connection = app.connectionId;
     app.addListener(_checkTarget);
@@ -184,6 +187,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     if (terminalChanged) {
       _bound.removeListener(_terminalChanged);
       _bound = handle.terminal..addListener(_terminalChanged);
+      _cursorLow.value = _cursorInLowerHalf;
       _restore();
       if (widget.search) _queueSearch();
     }
@@ -362,7 +366,15 @@ class _TerminalPaneState extends State<TerminalPane> {
     );
   }
 
+  bool get _cursorInLowerHalf => _bound.buffer.cursorY * 2 >= _bound.viewHeight;
+
   void _terminalChanged() {
+    // xterm may notify during layout. Move just the overlay, never the grid.
+    if (_cursorLow.value != _cursorInLowerHalf) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _cursorLow.value = _cursorInLowerHalf;
+      });
+    }
     _restore();
     if (widget.search && _query.text.isNotEmpty) _refreshSearch();
   }
@@ -552,10 +564,12 @@ class _TerminalPaneState extends State<TerminalPane> {
 
   bool get _hasSelection => handle.controller.selection?.isCollapsed == false;
 
-  void _notice(String message) {
+  void _notice(String message, AnimationStyle style) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+      snackBarAnimationStyle: style,
+    );
   }
 
   void _selectAll() {
@@ -574,6 +588,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     final terminal = _bound;
     final selection = _hasSelection;
     final action = await showMenu<_ClipboardAction>(
+      popUpAnimationStyle: Motion.native(context, Motion.menuStyle),
       context: context,
       position: RelativeRect.fromSize(
         overlay.globalToLocal(point) & Size.zero,
@@ -700,6 +715,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   );
 
   Future<void> _copy() async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     _focus.requestFocus();
     final controller = handle.controller;
     final selection = controller.selection;
@@ -708,7 +724,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } on Exception {
-      _notice('Clipboard unavailable. Try again.');
+      _notice('Clipboard unavailable. Try again.', notice);
       return;
     }
     if (mounted &&
@@ -720,6 +736,7 @@ class _TerminalPaneState extends State<TerminalPane> {
 
   Future<void> _paste() async {
     if (!mounted || app.locked || !_sameTerminal) return;
+    final notice = Motion.native(context, Motion.snackbarStyle);
     if (!_validTarget) {
       _notice(
         app.readOnly
@@ -727,6 +744,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             : _canTakeControl
             ? 'Take control to paste into this session.'
             : 'Paste requires a connected, live session.',
+        notice,
       );
       return;
     }
@@ -737,7 +755,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     try {
       data = await Clipboard.getData(Clipboard.kTextPlain);
     } on Exception {
-      _notice('Clipboard unavailable. Try again.');
+      _notice('Clipboard unavailable. Try again.', notice);
       return;
     }
     if (!mounted ||
@@ -748,7 +766,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
     final text = data?.text;
     if (text == null || text.isEmpty) {
-      _notice('Clipboard is empty.');
+      _notice('Clipboard is empty.', notice);
       return;
     }
     if (_pasteText(text) && widget.mobile) {
@@ -1000,6 +1018,7 @@ class _TerminalPaneState extends State<TerminalPane> {
       final distance = (values.first - values.last).distance;
       _pinchStart = distance > 0 ? distance : null;
       _pinchFont = app.fontSize;
+      if (_pinchStart != null) _pinchPreview.value = _pinchFont;
     }
   }
 
@@ -1015,7 +1034,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     final values = _pointers.values;
     final size = (_pinchFont * (values.first - values.last).distance / start)
         .clamp(9.0, 28.0);
-    _pinchPreview = size;
+    _pinchPreview.value = size;
   }
 
   void _pointerEnd(PointerEvent event) {
@@ -1033,8 +1052,8 @@ class _TerminalPaneState extends State<TerminalPane> {
     _pointers.remove(event.pointer);
     if (_pinchStart != null && _pointers.length < 2) {
       _pinchStart = null;
-      final size = _pinchPreview;
-      _pinchPreview = null;
+      final size = _pinchPreview.value;
+      _pinchPreview.value = null;
       if (event is PointerUpEvent &&
           size != null &&
           (size - app.fontSize).abs() > .22) {
@@ -1309,20 +1328,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _selectionToolbar(bounds),
-                    PhoneBar(
-                      child:
-                          active &&
-                              current == SessionStatus.approval &&
-                              !keyboard
-                          ? _approval(c)
-                          : null,
-                    ),
-                  ],
-                ),
+                child: _selectionToolbar(bounds),
               ),
             ],
           );
@@ -1357,181 +1363,302 @@ class _TerminalPaneState extends State<TerminalPane> {
         },
       );
     }
-    final edge = BorderSide(color: active ? c.signal : c.rule);
-    final pills = c.layout.headerStyle == HeaderStyle.pills;
-    return Column(
-      children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: c.deck,
-            borderRadius: pills ? BorderRadius.circular(c.radius) : null,
-            border: switch (c.layout.headerStyle) {
-              HeaderStyle.tabs => Border(top: edge),
-              HeaderStyle.underline => Border(bottom: edge),
-              HeaderStyle.pills => Border.fromBorderSide(edge),
-            },
-          ),
-          child: Padding(
-            padding: EdgeInsets.only(left: c.layout.spacing, right: 2),
-            child: LayoutBuilder(
-              builder: (context, bounds) {
-                final controls = <Widget>[
-                  if (active)
-                    Tooltip(
-                      message: 'This device controls the terminal.',
-                      child: Icon(Icons.keyboard, color: c.signal, size: 15),
-                    )
-                  else if (app.readOnly)
-                    Tooltip(
-                      message: 'Read-only device',
-                      child: Icon(
-                        Icons.visibility_outlined,
-                        color: c.muted,
-                        size: 17,
-                      ),
-                    )
-                  else if (widget.mobile
-                      ? _canTakeControl
-                      : app.canWrite && session.status.isLive)
-                    TextButton(
-                      onPressed: _takeControl,
-                      child: const Text('Take control'),
-                    ),
-                  ListenableBuilder(
-                    listenable: handle.controller,
-                    builder: (context, child) => ToolButton(
-                      'Copy selection',
-                      Icons.copy,
-                      _hasSelection ? _copy : null,
-                      dense: compact,
-                    ),
-                  ),
-                  if (widget.mobile) ...[
-                    if (active)
-                      ToolButton('Compose text', Icons.edit_note, _composer),
-                    SessionActions(
-                      app: app,
-                      session: session,
-                      onPaste: _paste,
-                      onFind: widget.openSearch,
-                    ),
-                  ] else
-                    ToolButton(
-                      'Paste',
-                      Icons.content_paste,
-                      active || _canTakeControl ? _paste : null,
-                      dense: compact,
-                    ),
-                  ...widget.actions,
-                ];
-                if (widget.mobile) {
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minWidth: bounds.maxWidth),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(right: 7),
-                            child: StatusPill(current),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: controls,
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-                final narrow = bounds.maxWidth < 440;
-                final title = Padding(
-                  padding: EdgeInsets.symmetric(vertical: c.layout.spacing / 3),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        session.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      SessionBadge(app: app, session: session),
-                    ],
-                  ),
-                );
-                final row = Row(
-                  mainAxisSize: narrow ? MainAxisSize.min : MainAxisSize.max,
+    // Keep the prompt in the uncovered half even on a fresh, short screen.
+    // A small viewport can scroll a stack of notices independently of xterm.
+    final overlays = ValueListenableBuilder<bool>(
+      valueListenable: _cursorLow,
+      builder: (context, cursorLow, _) {
+        final top = cursorLow || !active;
+        final alignment = top ? Alignment.topCenter : Alignment.bottomCenter;
+        return Align(
+          alignment: alignment,
+          child: FractionallySizedBox(
+            heightFactor: .45,
+            child: Align(
+              alignment: alignment,
+              child: SingleChildScrollView(
+                primary: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (narrow)
-                      SizedBox(width: 130, child: title)
-                    else
-                      Expanded(child: title),
-                    const SizedBox(width: 5),
-                    StatusPill(current),
-                    const SizedBox(width: 7),
-                    ...controls,
+                    _PaneOverlay(
+                      top: top,
+                      instant: widget.instantSearch,
+                      child: widget.search ? _searchBar() : null,
+                    ),
+                    _PaneOverlay(
+                      top: top,
+                      child: rejected != null || unconfirmed > 0
+                          ? Material(
+                              color: c.deck,
+                              child: Row(
+                                children: [
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: Text(
+                                      [
+                                        if (unconfirmed > 0)
+                                          'DERMINAL got no confirmation for $unconfirmed input request${unconfirmed == 1 ? '' : 's'}. It did not resend the input.',
+                                        if (rejected != null)
+                                          'The host rejected your input. $rejected',
+                                      ].join(' '),
+                                      style: TextStyle(color: c.caution),
+                                    ),
+                                  ),
+                                  ToolButton(
+                                    'Dismiss input notice',
+                                    Icons.close,
+                                    () => app.clearInputNotice(session.sid),
+                                    dense: compact,
+                                  ),
+                                ],
+                              ),
+                            )
+                          : null,
+                    ),
+                    _PaneOverlay(
+                      top: top,
+                      child: handle.earlierOutputTrimmed
+                          ? Material(
+                              color: c.deck,
+                              child: Semantics(
+                                liveRegion: true,
+                                child: Tooltip(
+                                  message: 'The host can no longer replay the full history.',
+                                  child: Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: c.layout.spacing,
+                                      vertical: c.layout.spacing / 3,
+                                    ),
+                                    child: Text(
+                                      'The host trimmed earlier output',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: c.muted,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : null,
+                    ),
+                    _PaneOverlay(
+                      top: top,
+                      child: session.status.hasExitResult
+                          ? _exitSummary(context, c)
+                          : null,
+                    ),
+                    if (widget.mobile)
+                      PhoneBar(
+                        child:
+                            active &&
+                                current == SessionStatus.approval &&
+                                !keyboard
+                            ? _approval(c)
+                            : null,
+                      ),
                   ],
-                );
-                return narrow
-                    ? SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: row,
-                      )
-                    : row;
-              },
-            ),
-          ),
-        ),
-        if (handle.earlierOutputTrimmed)
-          Semantics(
-            liveRegion: true,
-            child: Tooltip(
-              message: 'The host can no longer replay the full history.',
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: c.layout.spacing,
-                  vertical: c.layout.spacing / 3,
-                ),
-                child: Text(
-                  'The host trimmed earlier output',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.muted, fontSize: 12),
                 ),
               ),
             ),
           ),
-        if (session.status.hasExitResult) _exitSummary(context, c),
-        if (widget.search) _searchBar(),
-        if (rejected != null || unconfirmed > 0)
-          Material(
-            color: c.deck,
-            child: Row(
-              children: [
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    [
-                      if (unconfirmed > 0)
-                        'DERMINAL got no confirmation for $unconfirmed input request${unconfirmed == 1 ? '' : 's'}. It did not resend the input.',
-                      if (rejected != null)
-                        'The host rejected your input. $rejected',
-                    ].join(' '),
-                    style: TextStyle(color: c.caution),
-                  ),
-                ),
-                ToolButton(
-                  'Dismiss input notice',
-                  Icons.close,
-                  () => app.clearInputNotice(session.sid),
-                  dense: compact,
-                ),
-              ],
+        );
+      },
+    );
+    terminal = Stack(
+      fit: StackFit.expand,
+      children: [
+        terminal,
+        overlays,
+        if (widget.mobile)
+          IgnorePointer(
+            child: ValueListenableBuilder<double?>(
+              valueListenable: _pinchPreview,
+              builder: (_, size, _) => size == null
+                  ? const SizedBox.shrink()
+                  : Center(
+                      child: Material(
+                        color: c.deck,
+                        borderRadius: BorderRadius.circular(c.radius),
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Text('${size.round()} pt'),
+                        ),
+                      ),
+                    ),
             ),
           ),
+      ],
+    );
+    final edge = BorderSide(color: c.rule);
+    final pills = c.layout.headerStyle == HeaderStyle.pills;
+    final content = Column(
+      children: [
+        Stack(
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: c.deck,
+                borderRadius: pills ? BorderRadius.circular(c.radius) : null,
+                border: switch (c.layout.headerStyle) {
+                  HeaderStyle.tabs => Border(top: edge),
+                  HeaderStyle.underline => Border(bottom: edge),
+                  HeaderStyle.pills => Border.fromBorderSide(edge),
+                },
+              ),
+              child: Padding(
+                padding: EdgeInsets.only(left: c.layout.spacing, right: 2),
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    final controls = <Widget>[
+                      if (active)
+                        Tooltip(
+                          message: 'This device controls the terminal.',
+                          child: Icon(
+                            Icons.keyboard,
+                            color: c.signal,
+                            size: 15,
+                          ),
+                        )
+                      else if (app.readOnly)
+                        Tooltip(
+                          message: 'Read-only device',
+                          child: Icon(
+                            Icons.visibility_outlined,
+                            color: c.muted,
+                            size: 17,
+                          ),
+                        )
+                      else if (widget.mobile
+                          ? _canTakeControl
+                          : app.canWrite && session.status.isLive)
+                        TextButton(
+                          onPressed: _takeControl,
+                          child: const Text('Take control'),
+                        ),
+                      ListenableBuilder(
+                        listenable: handle.controller,
+                        builder: (context, child) => ToolButton(
+                          'Copy selection',
+                          Icons.copy,
+                          _hasSelection ? _copy : null,
+                          dense: compact,
+                        ),
+                      ),
+                      if (widget.mobile) ...[
+                        if (active)
+                          ToolButton(
+                            'Compose text',
+                            Icons.edit_note,
+                            _composer,
+                          ),
+                        SessionActions(
+                          app: app,
+                          session: session,
+                          onPaste: _paste,
+                          onFind: widget.openSearch,
+                        ),
+                      ] else
+                        ToolButton(
+                          'Paste',
+                          Icons.content_paste,
+                          active || _canTakeControl ? _paste : null,
+                          dense: compact,
+                        ),
+                      ...widget.actions,
+                    ];
+                    if (widget.mobile) {
+                      return SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minWidth: bounds.maxWidth,
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(right: 7),
+                                child: _PaneStatus(current),
+                              ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: controls,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    }
+                    final narrow = bounds.maxWidth < 440;
+                    final title = Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: c.layout.spacing / 3,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            session.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          SessionBadge(app: app, session: session),
+                        ],
+                      ),
+                    );
+                    final row = Row(
+                      mainAxisSize: narrow
+                          ? MainAxisSize.min
+                          : MainAxisSize.max,
+                      children: [
+                        if (narrow)
+                          SizedBox(width: 130, child: title)
+                        else
+                          Expanded(child: title),
+                        const SizedBox(width: 5),
+                        _PaneStatus(current),
+                        const SizedBox(width: 7),
+                        ...controls,
+                      ],
+                    );
+                    return narrow
+                        ? SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: row,
+                          )
+                        : row;
+                  },
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              top: c.layout.headerStyle == HeaderStyle.underline ? null : 0,
+              bottom: c.layout.headerStyle == HeaderStyle.underline ? 0 : null,
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: active ? 1 : 0,
+                  duration: Motion.fade,
+                  curve: Curves.ease,
+                  child: ColoredBox(
+                    color: current == SessionStatus.approval
+                        ? c.caution
+                        : c.signal,
+                    child: const SizedBox(height: 2),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
         if (widget.mobile)
           Expanded(
             child: Focus.withExternalFocusNode(
@@ -1564,6 +1691,17 @@ class _TerminalPaneState extends State<TerminalPane> {
           ),
       ],
     );
+    return ColoredBox(
+      color: c.deck,
+      child: Padding(
+        // Desktop allocates the outside and split gutters in the workspace.
+        padding: EdgeInsets.all(widget.mobile ? c.paneGutter : 0),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(c.radius),
+          child: ColoredBox(color: c.ink, child: content),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1576,11 +1714,110 @@ class _TerminalPaneState extends State<TerminalPane> {
     _bound.removeListener(_terminalChanged);
     _clearHighlight();
     _scroll.dispose();
+    _pinchPreview.dispose();
+    _cursorLow.dispose();
     _focus.removeListener(_clearCompositionOnBlur);
     _focus.dispose();
     _sessionFocus.dispose();
     _query.dispose();
     _searchFocus.dispose();
+    super.dispose();
+  }
+}
+
+class _PaneStatus extends StatelessWidget {
+  const _PaneStatus(this.status);
+  final SessionStatus status;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+    duration: Motion.fade,
+    switchInCurve: Curves.ease,
+    switchOutCurve: Curves.ease,
+    child: status == SessionStatus.approval
+        ? TweenAnimationBuilder<double>(
+            key: ValueKey(status),
+            tween: Tween(begin: 0, end: 1),
+            duration: Motion.fade * 3,
+            child: StatusPill(status),
+            builder: (_, t, child) =>
+                Opacity(opacity: 1 - .45 * math.sin(math.pi * t), child: child),
+          )
+        : StatusPill(status, key: ValueKey(status)),
+  );
+}
+
+class _PaneOverlay extends StatefulWidget {
+  const _PaneOverlay({
+    required this.top,
+    required this.child,
+    this.instant = false,
+  });
+  final bool top;
+  final bool instant;
+  final Widget? child;
+
+  @override
+  State<_PaneOverlay> createState() => _PaneOverlayState();
+}
+
+class _PaneOverlayState extends State<_PaneOverlay>
+    with SingleTickerProviderStateMixin {
+  late final _progress = AnimationController(
+    vsync: this,
+    duration: Motion.fade,
+  );
+  Widget? _content;
+
+  @override
+  void initState() {
+    super.initState();
+    _content = widget.child;
+    _progress.value = _content == null ? 0 : 1;
+  }
+
+  @override
+  void didUpdateWidget(_PaneOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _content = widget.child ?? _content;
+    if ((oldWidget.child == null) == (widget.child == null)) return;
+    if (widget.instant) {
+      _progress.value = widget.child == null ? 0 : 1;
+    } else if (widget.child != null) {
+      _progress.forward();
+    } else {
+      _progress.reverse();
+    }
+    if (_progress.isDismissed && widget.child == null) _content = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shift = Motion.reduced(context)
+        ? 0.0
+        : (widget.top ? -Motion.offset : Motion.offset);
+    return AnimatedBuilder(
+      animation: _progress,
+      child: _content,
+      builder: (context, child) {
+        if (child == null || (_progress.isDismissed && widget.child == null)) {
+          return const SizedBox.shrink();
+        }
+        final t = Motion.out.transform(_progress.value);
+        return IgnorePointer(
+          ignoring: widget.child == null,
+          child: Transform.translate(
+            offset: Offset(0, shift * (1 - t)),
+            child: Opacity(opacity: t, child: child),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
     super.dispose();
   }
 }

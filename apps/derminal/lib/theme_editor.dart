@@ -45,10 +45,13 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     _editing = null;
   });
 
-  void _message(String text) {
+  void _message(String text, AnimationStyle notice) {
     ScaffoldMessenger.of(context)
       ..removeCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+      ..showSnackBar(
+        SnackBar(content: Text(text)),
+        snackBarAnimationStyle: notice,
+      );
   }
 
   Future<void> _name(
@@ -59,7 +62,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     var name = replacing ?? (imported ? source.name : '${source.name} copy');
     if (name.length > 48) name = '';
     String? error;
-    final saved = await showDialog<bool>(
+    final saved = await appDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) {
@@ -118,7 +121,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
   }
 
   Future<bool> _confirm(String title, String action) async =>
-      await showDialog<bool>(
+      await appDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
@@ -138,6 +141,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
       true;
 
   Future<void> _action(_Action action) async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     final name = _customName;
     switch (action) {
       case _Action.duplicate:
@@ -156,9 +160,9 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
       case _Action.export:
         try {
           await Clipboard.setData(ClipboardData(text: spec.encode()));
-          if (mounted) _message('DERMINAL copied the theme JSON.');
+          if (mounted) _message('DERMINAL copied the theme JSON.', notice);
         } on PlatformException {
-          if (mounted) _message('DERMINAL could not copy the theme.');
+          if (mounted) _message('DERMINAL could not copy the theme.', notice);
         }
       case _Action.import:
         try {
@@ -166,9 +170,14 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
           if (!mounted) return;
           await _name(ThemeSpec.decode(data?.text ?? ''), imported: true);
         } on FormatException {
-          _message('The theme JSON is invalid. Use version 1, up to 64 KiB.');
+          _message(
+            'The theme JSON is invalid. Use version 1, up to 64 KiB.',
+            notice,
+          );
         } on PlatformException {
-          if (mounted) _message('DERMINAL could not read the clipboard.');
+          if (mounted) {
+            _message('DERMINAL could not read the clipboard.', notice);
+          }
         }
     }
   }
@@ -190,7 +199,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
     ValueChanged<Color> apply, {
     bool alpha = false,
   }) async {
-    final color = await showDialog<Color>(
+    final color = await appDialog<Color>(
       context: context,
       builder: (_) => _ColorDialog(label: label, value: value, alpha: alpha),
     );
@@ -218,6 +227,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
             child: const Text('Save'),
           ),
           PopupMenuButton<_Action>(
+            popUpAnimationStyle: Motion.popupStyle(context),
             tooltip: 'Theme actions',
             onSelected: _action,
             itemBuilder: (_) => [
@@ -337,6 +347,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PopupMenuButton<ThemeSpec>(
+            popUpAnimationStyle: Motion.popupStyle(context),
             tooltip: 'Choose theme',
             onSelected: (theme) async {
               if (_draft != null &&
@@ -380,7 +391,7 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
           _Preview(theme: DerminalTheme(spec, desktop: app.desktop)),
           if (warnings.isNotEmpty)
             TextButton(
-              onPressed: () => showDialog<void>(
+              onPressed: () => appDialog<void>(
                 context: context,
                 builder: (context) => AlertDialog(
                   scrollable: true,

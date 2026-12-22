@@ -1,8 +1,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
+
+import 'motion.dart';
+import 'theme.dart';
 
 class MiddleScroll extends StatefulWidget {
   const MiddleScroll({super.key, required this.child});
@@ -20,6 +23,8 @@ class _MiddleScrollState extends State<MiddleScroll>
   late final _ticker = Ticker(_tick);
   ScrollableState? _target;
   late PointerDownEvent _press;
+  Offset _marker = Offset.zero;
+  bool _instant = false;
   bool _sticky = false;
   bool _moved = false;
   double _speed = 0;
@@ -120,6 +125,10 @@ class _MiddleScrollState extends State<MiddleScroll>
     // Win the tap before xterm can interpret it as a secondary click.
     _consume.addPointer(event);
     _press = event;
+    setState(() {
+      _instant = false;
+      _marker = event.localPosition;
+    });
     _pendingPixels = 0;
     _sticky = _moved = false;
     FocusManager.instance.addEarlyKeyEventHandler(_key);
@@ -195,6 +204,7 @@ class _MiddleScrollState extends State<MiddleScroll>
         event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
+    _instant = true;
     _stop();
     return KeyEventResult.handled;
   }
@@ -205,7 +215,7 @@ class _MiddleScrollState extends State<MiddleScroll>
   }
 
   void _stop() {
-    _target = null;
+    if (_target != null) setState(() => _target = null);
     _ticker.stop();
     FocusManager.instance.removeEarlyKeyEventHandler(_key);
     WidgetsBinding.instance.removeObserver(this);
@@ -220,11 +230,39 @@ class _MiddleScrollState extends State<MiddleScroll>
     onPointerHover: _move,
     onPointerUp: _end,
     onPointerCancel: _end,
-    child: widget.child,
+    child: Stack(
+      fit: StackFit.passthrough,
+      children: [
+        widget.child,
+        Positioned(
+          left: _marker.dx - 14,
+          top: _marker.dy - 14,
+          child: IgnorePointer(
+            child: AnimatedOpacity(
+              duration: _instant ? Duration.zero : Motion.hover,
+              opacity: _target == null ? 0 : 1,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: DerminalTheme.of(context).deck,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: DerminalTheme.of(context).signal),
+                ),
+                child: Icon(
+                  Icons.unfold_more,
+                  size: 28,
+                  color: DerminalTheme.of(context).paper,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
   );
 
   @override
   void dispose() {
+    _target = null;
     _stop();
     _ticker.dispose();
     _consume.dispose();

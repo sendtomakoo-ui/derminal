@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
+
 class UnsavedChanges extends StatelessWidget {
   const UnsavedChanges({
     super.key,
@@ -16,7 +18,7 @@ class UnsavedChanges extends StatelessWidget {
     canPop: !dirty && !saving,
     onPopInvokedWithResult: (didPop, _) async {
       if (didPop || saving || !dirty) return;
-      final discard = await showDialog<bool>(
+      final discard = await appDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
           title: const Text('Discard unsaved changes?'),
