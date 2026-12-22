@@ -63,7 +63,7 @@ class _PhoneNavigator extends NavigatorObserver {
 }
 
 class _MobileWorkspaceState extends State<MobileWorkspace>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _pages = _PhoneNavigator();
   PageRoute<dynamic>? _gesture;
   String? _gestureSid;
@@ -74,10 +74,12 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     app.addListener(_changed);
+    _startRows();
   }
 
   void _changed() {
     _instant = Motion.fromKeyboard;
+    _startRows();
     if (_gesture != null &&
         (app.locked || !app.mobileTerminal || _gestureSid != app.selected)) {
       handleCancelBackGesture();
@@ -318,6 +320,34 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
     );
   }
 
+  AnimationController? _entrance;
+  bool _instantFilter = false;
+
+  void _startRows() {
+    if (_entrance != null || app.sessions.isEmpty) return;
+    _entrance = AnimationController(vsync: this, duration: Motion.panel);
+    if (_instant || app.mobileTerminal) {
+      _entrance!.value = 1;
+    } else {
+      _entrance!.forward();
+    }
+  }
+
+  Widget _row(int index, Widget child) {
+    // Stagger by 30 ms, capping the entire entrance at one panel transition.
+    final delay = Motion.fade * (index.clamp(0, 4) / 4);
+    final start = delay.inMicroseconds / Motion.panel.inMicroseconds;
+    final end =
+        (delay + Motion.fade).inMicroseconds / Motion.panel.inMicroseconds;
+    return FadeTransition(
+      alwaysIncludeSemantics: true,
+      opacity: _entrance!.drive(
+        CurveTween(curve: Interval(start, end, curve: Curves.ease)),
+      ),
+      child: child,
+    );
+  }
+
   Widget _sessions(BuildContext context, DerminalColors c) {
     return Scaffold(
       appBar: _top(
@@ -371,13 +401,18 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
                           : 'Sessions appear when this device connects to the host.',
                       icon: Icons.terminal,
                     )
-                  : SessionList(
-                      app: app,
-                      filter: _filter.text,
-                      lifecycle: _lifecycle,
-                      activity: app.hostSupports('session_activity')
-                          ? _activity
-                          : null,
+                  : _PhoneFade(
+                      duration: _instantFilter ? Duration.zero : Motion.fade,
+                      child: SessionList(
+                        key: ValueKey((_lifecycle, _activity)),
+                        app: app,
+                        decorateRow: _row,
+                        filter: _filter.text,
+                        lifecycle: _lifecycle,
+                        activity: app.hostSupports('session_activity')
+                            ? _activity
+                            : null,
+                      ),
                     ),
             ),
           ],
@@ -395,7 +430,10 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
             label: Text(label),
             tooltip: 'Filter by $label',
             selected: selected,
-            onSelected: (value) => setState(() => change(value)),
+            onSelected: (value) => setState(() {
+              _instantFilter = Motion.fromKeyboard;
+              change(value);
+            }),
           ),
         );
     return Padding(
@@ -447,6 +485,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     app.removeListener(_changed);
+    _entrance?.dispose();
     _filter.dispose();
     super.dispose();
   }
@@ -500,6 +539,30 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
       ),
     );
   }
+}
+
+class _PhoneFade extends StatelessWidget {
+  const _PhoneFade({required this.child, this.duration = Motion.viewFade});
+  final Widget child;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) => AnimatedSwitcher(
+    duration: duration,
+    switchInCurve: Curves.ease,
+    switchOutCurve: Curves.ease,
+    layoutBuilder: (current, previous) => Stack(
+      fit: StackFit.passthrough,
+      children: [
+        for (final old in previous)
+          ExcludeFocus(
+            child: ExcludeSemantics(child: IgnorePointer(child: old)),
+          ),
+        ?current,
+      ],
+    ),
+    child: child,
+  );
 }
 
 class LockedWorkspace extends StatefulWidget {

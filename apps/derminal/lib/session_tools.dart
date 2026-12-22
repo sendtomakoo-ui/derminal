@@ -583,12 +583,14 @@ class SessionList extends StatelessWidget {
     this.lifecycle,
     this.activity,
     this.dense = false,
+    this.decorateRow,
   });
   final AppState app;
   final String filter;
   final SessionFilter? lifecycle;
   final SessionActivity? activity;
   final bool dense;
+  final Widget Function(int, Widget)? decorateRow;
 
   @override
   Widget build(BuildContext context) {
@@ -622,16 +624,21 @@ class SessionList extends StatelessWidget {
         ),
       );
     }
+    var index = 0;
     final rows = <Object>[
-      for (final group in groups) ...[group.label, ...group.sessions],
+      for (final group in groups) ...[
+        group.label,
+        for (final session in group.sessions) (index++, session),
+      ],
     ];
     return ListView.builder(
       padding: EdgeInsets.only(bottom: app.desktop ? c.layout.spacing : 80),
       itemCount: rows.length,
       itemBuilder: (_, index) {
         final row = rows[index];
-        if (row is Session) {
-          return _SessionRow(app: app, session: row, dense: dense);
+        if (row case (final int position, final Session session)) {
+          final child = _SessionRow(app: app, session: session, dense: dense);
+          return decorateRow?.call(position, child) ?? child;
         }
         return Padding(
           padding: EdgeInsets.fromLTRB(
