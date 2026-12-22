@@ -252,7 +252,8 @@ class LocalHost {
     final info = File('$localData/DERMINAL/host.json');
     if (await info.exists()) {
       try {
-        final entry = jsonObject(jsonDecode(await info.readAsString()));
+        final descriptor = await info.readAsString();
+        final entry = jsonObject(jsonDecode(descriptor));
         final port = number(entry?['port']);
         final protected = text(entry?['token']);
         if (port == null || port < 1 || port > 65535 || protected == null) {
@@ -271,12 +272,20 @@ class LocalHost {
             'auth_ok',
           }, const Duration(seconds: 5));
           return (link: link, auth: auth);
-        } catch (_) {
+        } catch (error) {
           await link.close();
+          // A host restart can rotate the token during local authentication.
+          if (error is HostFailure &&
+              !error.retryable &&
+              await info.readAsString() != descriptor) {
+            throw const HostFailure('The local host changed. Reconnecting.');
+          }
           rethrow;
         }
       } on SocketException {
         // The connection file can remain after an unclean shutdown.
+      } on WebSocketException {
+        // A different HTTP service may now own the old port.
       } on FileSystemException {
         // At startup the host can replace the file between the check and the read.
       } on FormatException {
@@ -371,7 +380,7 @@ String _unprotect(Uint8List encrypted) {
     const noUi = 1; // CRYPTPROTECT_UI_FORBIDDEN
     if (unprotect(source, nullptr, nullptr, nullptr, nullptr, noUi, result) ==
         0) {
-      throw const HostFailure(
+      throw const FormatException(
         'Windows could not decrypt the host token for this account.',
       );
     }
