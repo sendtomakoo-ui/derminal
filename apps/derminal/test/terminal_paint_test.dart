@@ -102,6 +102,75 @@ void main() {
     expect(edited[2].positionalArguments.first, same(runs[2]));
   });
 
+  testWidgets('a dense colored screen reuses paragraphs on the next paint', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final terminal = Terminal();
+    final key = GlobalKey<TerminalViewState>();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: TerminalView(terminal, key: key, readOnly: true),
+      ),
+    );
+    // 30 rows of 24 unique colored tokens, 72 columns across.
+    final screen = StringBuffer();
+    for (var i = 0; i < 720; i++) {
+      if (i > 0 && i % 24 == 0) screen.write('\r\n');
+      final token = i.toRadixString(36).padLeft(2, '0');
+      screen.write('\x1b[${i.isEven ? 31 : 32}m$token ');
+    }
+    terminal.write(screen.toString());
+    await tester.pump();
+    final first = _drawText(key.currentState!);
+    final second = _drawText(key.currentState!);
+    expect(first, hasLength(720));
+    expect(second, hasLength(first.length));
+    final reused = second.indexed.where(
+      (entry) => identical(
+        entry.$2.positionalArguments.first,
+        first[entry.$1].positionalArguments.first,
+      ),
+    );
+    expect(reused.length, first.length);
+  });
+
+  testWidgets('inverse, background and underline keep their per-cell order', (
+    tester,
+  ) async {
+    final terminal = Terminal();
+    final key = GlobalKey<TerminalViewState>();
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: TerminalView(terminal, key: key, readOnly: true),
+      ),
+    );
+    terminal.write('\x1b[?25l\x1b[7mAB\x1b[0;41mCD\x1b[0;4mE F');
+    await tester.pump();
+    final view = key.currentState!.renderTerminal;
+    final canvas = TestRecordingCanvas();
+    view.paint(TestRecordingPaintingContext(canvas), Offset.zero);
+    final order = <(Symbol, double)>[];
+    for (final call in canvas.invocations) {
+      final args = call.invocation.positionalArguments;
+      final method = call.invocation.memberName;
+      if (method == #drawRect) {
+        order.add((method, (args.first as Rect).left / view.cellSize.width));
+      } else if (method == #drawParagraph) {
+        order.add((method, (args.last as Offset).dx / view.cellSize.width));
+      }
+    }
+    expect(order, [
+      for (var i = 0; i < 7; i++) ...[
+        if (i < 4) (#drawRect, i.toDouble()),
+        (#drawParagraph, i.toDouble()),
+      ],
+    ]);
+  });
+
   testWidgets('a narrow overwrite leaves no wide-cell ink', (tester) async {
     final terminal = Terminal();
     final key = GlobalKey<TerminalViewState>();
