@@ -183,7 +183,8 @@ void main() {
       expect(find.textContaining('/login'), findsOneWidget);
       if (!desktop) {
         await tester.tap(find.text('First'));
-        await tester.pump();
+        await tester
+            .pumpAndSettle(); // Both pages show the badge during the slide.
         expect(find.text('PS · PowerShell'), findsOneWidget);
       }
     });

@@ -612,6 +612,40 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
   }
 
+  Widget _approval(DerminalColors c) => Material(
+    color: c.deck,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          const SizedBox(width: 10),
+          Text(
+            'Answer the approval prompt.',
+            style: TextStyle(color: c.caution),
+          ),
+          ToolButton(
+            'Send Up arrow',
+            Icons.arrow_upward,
+            () => _key(TerminalKey.arrowUp),
+          ),
+          ToolButton(
+            'Send Down arrow',
+            Icons.arrow_downward,
+            () => _key(TerminalKey.arrowDown),
+          ),
+          TextButton(
+            onPressed: () => _key(TerminalKey.enter),
+            child: const Text('Enter'),
+          ),
+          TextButton(
+            onPressed: () => _key(TerminalKey.escape),
+            child: const Text('Esc'),
+          ),
+        ],
+      ),
+    ),
+  );
+
   Widget _selectionToolbar(BoxConstraints bounds) => ListenableBuilder(
     listenable: Listenable.merge([handle.controller, _scroll]),
     builder: (context, _) {
@@ -621,7 +655,7 @@ class _TerminalPaneState extends State<TerminalPane> {
           selection.isCollapsed ||
           render == null ||
           !render.hasSize) {
-        return const SizedBox.shrink();
+        return const PhoneBar();
       }
       final c = DerminalTheme.of(context);
       // xterm lays out the render object inside TerminalView's padding.
@@ -630,13 +664,9 @@ class _TerminalPaneState extends State<TerminalPane> {
       final end =
           inset + render.getOffset(selection.end).dy + render.lineHeight;
       if (start >= bounds.maxHeight - inset || end <= inset) {
-        return const SizedBox.shrink();
+        return const PhoneBar();
       }
-      final top = start >= 54 ? start - 54 : end + 6;
-      return Positioned(
-        left: 0,
-        right: 0,
-        top: top.clamp(0.0, math.max(0.0, bounds.maxHeight - 48)),
+      return PhoneBar(
         child: Center(
           child: Material(
             color: c.spec.surfaceVariant,
@@ -1036,11 +1066,9 @@ class _TerminalPaneState extends State<TerminalPane> {
       return 'Could not send. Check the connection and try again.';
     }
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => Padding(
+    await showComposeSheet(
+      context,
+      (sheet) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(18),
@@ -1056,7 +1084,10 @@ class _TerminalPaneState extends State<TerminalPane> {
                 const SizedBox(height: 12),
                 TextFormField(
                   initialValue: text,
-                  onChanged: (value) => text = value,
+                  onChanged: (value) {
+                    text = value;
+                    if (mounted && handle == target) _failedDraft = value;
+                  },
                   keyboardType: TextInputType.multiline,
                   autofocus: true,
                   minLines: 2,
@@ -1270,7 +1301,25 @@ class _TerminalPaneState extends State<TerminalPane> {
                   ),
                 ),
               ),
-              _selectionToolbar(bounds),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _selectionToolbar(bounds),
+                    PhoneBar(
+                      child:
+                          active &&
+                              current == SessionStatus.approval &&
+                              !keyboard
+                          ? _approval(c)
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
             ],
           );
         },
@@ -1479,69 +1528,24 @@ class _TerminalPaneState extends State<TerminalPane> {
               ],
             ),
           ),
-        if (widget.mobile &&
-            active &&
-            current == SessionStatus.approval &&
-            !keyboard)
-          Material(
-            color: c.deck,
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  const SizedBox(width: 10),
-                  Text(
-                    'Answer the approval prompt.',
-                    style: TextStyle(color: c.caution),
-                  ),
-                  ToolButton(
-                    'Send Up arrow',
-                    Icons.arrow_upward,
-                    () => _key(TerminalKey.arrowUp),
-                  ),
-                  ToolButton(
-                    'Send Down arrow',
-                    Icons.arrow_downward,
-                    () => _key(TerminalKey.arrowDown),
-                  ),
-                  TextButton(
-                    onPressed: () => _key(TerminalKey.enter),
-                    child: const Text('Enter'),
-                  ),
-                  TextButton(
-                    onPressed: () => _key(TerminalKey.escape),
-                    child: const Text('Esc'),
-                  ),
-                ],
-              ),
-            ),
-          ),
         if (widget.mobile)
           Expanded(
             child: Focus.withExternalFocusNode(
               focusNode: _sessionFocus,
               child: LayoutBuilder(
-                builder: (context, bounds) => Column(
-                  children: [
-                    Expanded(child: terminal),
-                    if (active && bounds.maxHeight >= 96)
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: math.max(48.0, bounds.maxHeight * .59),
-                        ),
-                        child: TerminalKeyboard(
-                          key: ObjectKey(_bound),
-                          terminal: _bound,
-                          sessionFocus: _sessionFocus,
-                          systemKeyboardVisible: keyboard,
-                          send: _sendInput,
-                          onClipboardKey: _clipboardKey,
-                          onSystemKeyboard: _typeOnPhone,
-                          onPaste: _paste,
-                        ),
-                      ),
-                  ],
-                ),
+                builder: (context, bounds) => active && bounds.maxHeight >= 96
+                    ? TerminalKeyboard(
+                        key: ObjectKey(_bound),
+                        terminal: _bound,
+                        sessionFocus: _sessionFocus,
+                        systemKeyboardVisible: keyboard,
+                        send: _sendInput,
+                        onClipboardKey: _clipboardKey,
+                        onSystemKeyboard: _typeOnPhone,
+                        onPaste: _paste,
+                        viewport: terminal,
+                      )
+                    : terminal,
               ),
             ),
           )
