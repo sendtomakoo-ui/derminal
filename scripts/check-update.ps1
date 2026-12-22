@@ -1,3 +1,7 @@
+# Read-only check that the installed app and host match pubspec.yaml. Run it after installing.
+$pubspec = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../apps/derminal/pubspec.yaml') -Raw
+if ($pubspec -notmatch '(?m)^version: (\d+\.\d+\.\d+)\+') { throw 'Cannot read the version from pubspec.yaml.' }
+$expected = $Matches[1]
 $install = Join-Path $env:LOCALAPPDATA 'Programs\DERMINAL'
 $pin = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar\DERMINAL.lnk'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -33,9 +37,9 @@ Write-Check (Test-InstalledExe $startup 'derminal-host.exe') "(b) Run DERMINAL H
 
 $client = (Get-Item -LiteralPath "$install\derminal.exe" -ErrorAction SilentlyContinue).VersionInfo
 $server = (Get-Item -LiteralPath "$install\host\derminal-host.exe" -ErrorAction SilentlyContinue).VersionInfo
-$version = '^1\.2\.3(?:[.+-]|$)'
+$version = "^$([regex]::Escape($expected))(?:[.+-]|`$)"
 $updated = $client.FileVersion -match $version -and $client.ProductVersion -match $version -and $server.FileVersion -match $version
-Write-Check $updated "(c) Expected 1.2.3: client $($client.FileVersion) / $($client.ProductVersion), host $($server.FileVersion)"
+Write-Check $updated "(c) Expected ${expected}: client $($client.FileVersion) / $($client.ProductVersion), host $($server.FileVersion)"
 
 $running = Get-Process -Name derminal-host -ErrorAction SilentlyContinue |
     Where-Object { Test-InstalledExe $_.Path 'derminal-host.exe' } | Select-Object -First 1
