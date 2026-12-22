@@ -125,7 +125,7 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
                   child: _ThemeSnapshot(key: _snapshot, child: navigator),
                 ),
               ),
-            if (_app.locked) LockedWorkspace(app: _app),
+            PhoneLock(app: _app),
           ],
         ),
       ),

@@ -591,7 +591,9 @@ class SessionList extends StatelessWidget {
     this.lifecycle,
     this.activity,
     this.dense = false,
+    this.wrapRow,
   });
+  final Widget Function(int, Session, Widget)? wrapRow;
   final AppState app;
   final String filter;
   final SessionFilter? lifecycle;
@@ -630,16 +632,21 @@ class SessionList extends StatelessWidget {
         ),
       );
     }
+    var index = 0;
     final rows = <Object>[
-      for (final group in groups) ...[group.label, ...group.sessions],
+      for (final group in groups) ...[
+        group.label,
+        for (final session in group.sessions) (index++, session),
+      ],
     ];
     return ListView.builder(
       padding: EdgeInsets.only(bottom: app.desktop ? c.layout.spacing : 80),
       itemCount: rows.length,
       itemBuilder: (_, index) {
         final row = rows[index];
-        if (row is Session) {
-          return _SessionRow(app: app, session: row, dense: dense);
+        if (row case (final int position, final Session session)) {
+          final child = _SessionRow(app: app, session: session, dense: dense);
+          return wrapRow?.call(position, session, child) ?? child;
         }
         return Padding(
           padding: EdgeInsets.fromLTRB(

@@ -597,8 +597,10 @@ void main() {
     await tester.pump();
     expect(find.text('Control: locked'), findsOneWidget);
     await _tapKeyboard(tester, 'Hide terminal keyboard');
+    await tester.pumpAndSettle(); // The keys remain mounted during the slide.
     expect(control, findsNothing);
     await _tapKeyboard(tester, 'Show terminal keyboard');
+    await tester.pumpAndSettle();
     await _tapKeyboard(tester, 'Up arrow');
     expect(app.sent('input').single['data'], '\x1b[A');
   });

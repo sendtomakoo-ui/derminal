@@ -6,6 +6,8 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as wm;
 
 import 'app_state.dart';
+import 'motion.dart';
+import 'panel_slide.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
 import 'terminal_pane.dart';
@@ -24,7 +26,8 @@ class DesktopWorkspace extends StatefulWidget {
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
 }
 
-class _DesktopWorkspaceState extends State<DesktopWorkspace> {
+class _DesktopWorkspaceState extends State<DesktopWorkspace>
+    with TickerProviderStateMixin {
   wm.Window? _window;
   wm.ListenerId? _listener;
   tray.TrayIcon? _trayIcon;
@@ -35,16 +38,68 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   bool _confirmingStop = false;
   bool _sidebar = true;
   bool _details = false;
+  int _sidebarClicks = 0;
+  int _detailsClicks = 0;
+  bool _pointerUp = false;
+
+  // Pointer-up dispatch includes tap callbacks. A held typing key must not
+  // turn one of those clicks into a shortcut.
+  bool get _keyboardAction => Motion.fromKeyboard && !_pointerUp;
+
+  void _toggleSidebar() => setState(() {
+    if (!_keyboardAction) _sidebarClicks++;
+    _sidebar = !_sidebar;
+  });
+
+  void _toggleDetails() => setState(() {
+    if (!_keyboardAction) _detailsClicks++;
+    _details = !_details;
+  });
+
   bool _full = false;
   bool _maximized = false;
   String? _searchSid;
+  bool _instantSearch = false;
   final _filter = TextEditingController();
   final _paneKeys = <String, GlobalKey>{};
   final _tabKeys = <String, GlobalKey>{};
+  final _rowKeys = <String, GlobalKey>{};
+  late final _glide = AnimationController(
+    vsync: this,
+    duration: Motion.tab,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  late final _change = AnimationController(
+    vsync: this,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  Offset _origin = Offset.zero;
+  late bool _reduced;
+  late String? _active;
+  late List<String> _order;
+  String? _entering;
+  bool _keyboardCreate = false;
+  final _keyboardCloses = <String>{};
+  final _shifts = <String, double>{};
   final _strip = ScrollController();
   final _guide = ValueNotifier<double?>(null);
+  late final _splitProgress = AnimationController(
+    vsync: this,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  bool _holdGrid = false;
   (String?, int, bool, bool, double)? _tabTarget;
   bool? _stopEnabled;
+  bool _pairing = false;
+  late final _pairPulse = AnimationController(
+    vsync: this,
+    duration: Motion.fade * 2,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
   AppState get app => widget.app;
 
   @override
@@ -53,12 +108,16 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     FocusManager.instance.addListener(_trackPane);
     if (widget.manageWindow) _attachWindow();
     app.addListener(_updateStopItem);
+    _active = app.selected;
+    _order = app.tabs.toList();
+    app.addListener(_tabsChanged);
     _updateStopItem();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
     _window?.backgroundColor = DerminalTheme.of(context).ink.toNative();
   }
 
@@ -67,10 +126,15 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_updateStopItem);
+      oldWidget.app.removeListener(_tabsChanged);
+      _active = app.selected;
+      _order = app.tabs.toList();
+      app.addListener(_tabsChanged);
       app.addListener(_updateStopItem);
       _updateStopItem();
     }
     _paneKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
+    _rowKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
     _tabKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
     if (_full && app.current == null) {
       _full = false;
@@ -174,6 +238,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   }
 
   void _updateStopItem() {
+    if (_pairing != app.pendingPairs.isNotEmpty) {
+      _pairing = !_pairing;
+      if (_pairing) _pairPulse.forward(from: 0);
+    }
     final enabled = app.online && !app.stopping;
     if (enabled == _stopEnabled) return;
     _stopEnabled = enabled;
@@ -239,7 +307,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   }
 
   void _trackPane() {
-    app.focusedPane = _focusedSession?.sid;
+    final sid = _focusedSession?.sid;
+    if (app.focusedPane != sid) setState(() => app.focusedPane = sid);
   }
 
   Session? get _focusedSession {
@@ -251,9 +320,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   void _search() {
     final sid = _focusedSession?.sid;
     if (sid != null) {
-      setState(() => _searchSid = _searchSid == sid ? null : sid);
+      _setSearch(_searchSid == sid ? null : sid);
     }
   }
+
+  void _setSearch(String? sid) => setState(() {
+    _instantSearch = _keyboardAction;
+    _searchSid = sid;
+  });
 
   void _cycle(bool previous) {
     if (app.tabs.length <= 1) return;
@@ -263,7 +337,84 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   void _closeCurrent() {
     if (_focusedSession case final Session session) {
-      unawaited(closeSession(context, app, session));
+      _closeTab(session);
+    }
+  }
+
+  void _newTab() {
+    _keyboardCreate = _keyboardAction;
+    unawaited(newSession(context, app));
+  }
+
+  void _closeTab(Session session) {
+    if (_keyboardAction) {
+      _keyboardCloses.add(session.sid);
+    } else {
+      _keyboardCloses.remove(session.sid);
+    }
+    unawaited(closeSession(context, app, session));
+  }
+
+  // Track actual laid-out items, not estimated widths or scroll offsets. Both
+  // signals travel relative to their destination, so scrolling carries them.
+  void _tabsChanged() {
+    final next = app.selected;
+    if (next != _active) {
+      double delta(Map<String, GlobalKey> keys, bool horizontal) {
+        final from =
+            keys[_active]?.currentContext?.findRenderObject() as RenderBox?;
+        final to = keys[next]?.currentContext?.findRenderObject() as RenderBox?;
+        if (from == null || to == null || !from.hasSize || !to.hasSize) {
+          return 0;
+        }
+        final gap =
+            from.localToGlobal(Offset.zero) - to.localToGlobal(Offset.zero);
+        final offset =
+            gap + _origin * (1 - Motion.inOut.transform(_glide.value));
+        return horizontal ? offset.dx : offset.dy;
+      }
+
+      _origin = _pointerUp && !_reduced
+          ? Offset(delta(_tabKeys, true), delta(_rowKeys, false))
+          : Offset.zero;
+      if (_origin == Offset.zero) {
+        _glide.value = 1;
+      } else {
+        _glide.forward(from: 0);
+      }
+      _active = next;
+    }
+    if (_order.length == app.tabs.length) return;
+    final adding = _order.length < app.tabs.length;
+    _entering = null;
+    if (adding) {
+      if (!_keyboardCreate && !_keyboardAction) _entering = next;
+      _keyboardCreate = false;
+      _shifts.clear();
+    } else {
+      final remaining = 1 - Motion.inOut.transform(_change.value);
+      double gap = 0;
+      for (final id in _order) {
+        if (!app.sessions.containsKey(id)) {
+          final width = _tabKeys[id]?.currentContext?.size?.width;
+          if (!_keyboardCloses.remove(id) && !_reduced) gap += width ?? 0;
+          _shifts.remove(id);
+        } else {
+          final shift = gap + (_shifts[id] ?? 0) * remaining;
+          if (shift > 0) {
+            _shifts[id] = shift;
+          } else {
+            _shifts.remove(id);
+          }
+        }
+      }
+    }
+    _order = app.tabs.toList();
+    if (_entering != null || _shifts.isNotEmpty) {
+      _change.duration = adding ? Motion.fade : Motion.tab;
+      _change.forward(from: 0);
+    } else {
+      _change.value = 1;
     }
   }
 
@@ -283,7 +434,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     } else if (key == LogicalKeyboardKey.tab) {
       _cycle(modifiers.isShiftPressed);
     } else if (key == LogicalKeyboardKey.keyT) {
-      unawaited(newSession(context, app));
+      _newTab();
     } else if (key == LogicalKeyboardKey.keyW) {
       _closeCurrent();
     } else if (key == LogicalKeyboardKey.keyK) {
@@ -300,13 +451,49 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     return KeyEventResult.handled;
   }
 
+  // Keep both grids live at their original sizes. Only the incoming card and
+  // grip move. Reversing before completion cancels the pending layout change.
+  void _slideSplit(bool open, {bool entering = false}) {
+    if (entering) _holdGrid = true;
+    _splitProgress.duration = _reduced ? Motion.fade : Motion.panel;
+    final sid = app.split;
+    final motion = open
+        ? _splitProgress.forward(from: entering ? 0 : null)
+        : _splitProgress.reverse();
+    motion.then((_) {
+      if (!mounted) return;
+      setState(() => _holdGrid = false);
+      if (!open && app.split == sid) {
+        app.setSplit(null, vertical: app.splitVertical);
+      }
+      _splitProgress.value = 1;
+    });
+  }
+
+  void _removeSplit() {
+    if (_keyboardAction) {
+      _splitProgress.value = 1;
+      _holdGrid = false;
+      app.setSplit(null, vertical: app.splitVertical);
+    } else {
+      _slideSplit(_splitProgress.status == AnimationStatus.reverse);
+    }
+  }
+
   Future<void> _split(bool vertical) async {
     if (app.current == null) return;
+    var instant = _keyboardAction;
     if (app.split != null) {
+      if (instant) {
+        _splitProgress.value = 1;
+        _holdGrid = false;
+      } else if (_splitProgress.status == AnimationStatus.reverse) {
+        _slideSplit(true);
+      }
       app.setSplit(app.split, vertical: vertical);
       return;
     }
-    final sid = await showDialog<String>(
+    final sid = await appDialog<String>(
       context: context,
       builder: (dialog) => SimpleDialog(
         title: const Text('Choose the second terminal'),
@@ -314,7 +501,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           for (final session in app.sessions.values)
             if (session.sid != app.selected)
               SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, session.sid),
+                onPressed: () {
+                  instant |= Motion.fromKeyboard;
+                  Navigator.pop(dialog, session.sid);
+                },
                 child: Text(
                   session.title,
                   maxLines: 1,
@@ -326,18 +516,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     );
     if (sid != null && mounted && app.sessions.containsKey(sid)) {
       app.setSplit(sid, vertical: vertical);
+      if (!instant && app.split == sid) _slideSplit(true, entering: true);
     }
   }
 
   Future<void> _palette() async {
     final commands = <(String, String?, IconData, VoidCallback)>[
-      if (app.canWrite)
-        (
-          'New session',
-          'Ctrl+T',
-          Icons.add,
-          () => unawaited(newSession(context, app)),
-        ),
+      if (app.canWrite) ('New session', 'Ctrl+T', Icons.add, _newTab),
       if (app.canWrite && app.hostSupports('powershell_claude'))
         (
           'PowerShell + Claude',
@@ -404,6 +589,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     ];
     final action = await showDialog<VoidCallback>(
       context: context,
+      animationStyle: AnimationStyle.noAnimation,
       builder: (_) => _CommandPalette(commands: commands),
     );
     if (mounted && !app.locked) action?.call();
@@ -412,6 +598,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   Widget _titleBar(BuildContext context) {
     final c = DerminalColors.of(context);
     final window = _window;
+    Widget tool(
+      String label,
+      IconData icon,
+      VoidCallback action, {
+      bool selected = false,
+    }) => _TitleFeedback(
+      child: ToolButton(label, icon, action, selected: selected, dense: true),
+    );
     return Material(
       color: c.deck,
       child: SizedBox(
@@ -419,12 +613,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
         child: Row(
           children: [
             const SizedBox(width: 8),
-            ToolButton(
+            tool(
               _sidebar ? 'Hide sessions sidebar' : 'Show sessions sidebar',
               Icons.view_sidebar_outlined,
-              () => setState(() => _sidebar = !_sidebar),
+              _toggleSidebar,
               selected: _sidebar,
-              dense: true,
             ),
             Expanded(
               child: wm.DragToMoveArea(
@@ -443,57 +636,137 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
               ),
             ),
             if (app.pendingPairs.isNotEmpty)
-              TextButton.icon(
-                onPressed: () => showPairing(context, app),
-                icon: Icon(Icons.phone_android, size: 15, color: c.signal),
-                label: Text('Pairing requests (${app.pendingPairs.length})'),
+              _TitleFeedback(
+                child: FadeTransition(
+                  opacity: _pairPulse.drive(
+                    CurveTween(
+                      curve: const Interval(0, .5, curve: Curves.ease),
+                    ),
+                  ),
+                  child: ScaleTransition(
+                    scale: _reduced
+                        ? kAlwaysCompleteAnimation
+                        : _pairPulse.drive(
+                            TweenSequence<double>([
+                              TweenSequenceItem(
+                                tween: Tween(
+                                  begin: 1.0,
+                                  end: 1 / Motion.pressScale,
+                                ).chain(CurveTween(curve: Motion.out)),
+                                weight: 1,
+                              ),
+                              TweenSequenceItem(
+                                tween: Tween(
+                                  begin: 1 / Motion.pressScale,
+                                  end: 1.0,
+                                ).chain(CurveTween(curve: Motion.out)),
+                                weight: 1,
+                              ),
+                            ]),
+                          ),
+                    child: TextButton.icon(
+                      onPressed: () => showPairing(context, app),
+                      icon: Icon(
+                        Icons.phone_android,
+                        size: 15,
+                        color: c.signal,
+                      ),
+                      label: Text(
+                        'Pairing requests (${app.pendingPairs.length})',
+                      ),
+                    ),
+                  ),
+                ),
               )
             else
-              ToolButton(
+              tool(
                 'Pair a device',
                 Icons.qr_code,
                 () => showPairing(context, app),
-                dense: true,
               ),
-            ToolButton(
+            tool(
               'Command palette (Ctrl+K)',
               Icons.keyboard_command_key,
               _palette,
-              dense: true,
             ),
-            ToolButton(
+            tool(
               'Settings',
               Icons.settings_outlined,
               () => showSettings(context, app),
-              dense: true,
             ),
             if (window != null) ...[
               const VerticalDivider(indent: 7, endIndent: 7),
-              ToolButton(
-                'Minimize window',
-                Icons.remove,
-                window.minimize,
-                dense: true,
-              ),
-              ToolButton(
+              tool('Minimize window', Icons.remove, window.minimize),
+              tool(
                 _maximized ? 'Restore window' : 'Maximize window',
                 _maximized ? Icons.filter_none : Icons.crop_square,
                 _maximize,
-                dense: true,
               ),
-              ToolButton(
+              tool(
                 _trayIcon != null
                     ? 'Hide the window in the tray. Sessions keep running.'
                     : 'Quit the app. The host keeps running.',
                 Icons.close,
                 _hideOrClose,
-                dense: true,
               ),
             ],
             const SizedBox(width: 4),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _marked(String name, Session session, bool selected, Widget child) {
+    final c = DerminalTheme.of(context);
+    final row = name == 'row';
+    final tab = name == 'tab';
+    final line = ColoredBox(
+      key: ValueKey('$name-signal'),
+      color: app.shownStatus(session) == SessionStatus.approval
+          ? c.caution
+          : c.signal,
+    );
+    return Stack(
+      key: row ? _rowKeys.putIfAbsent(session.sid, GlobalKey.new) : null,
+      clipBehavior: Clip.none,
+      children: [
+        // Leave the track clear of the neighboring items' Material backgrounds.
+        if (row || tab)
+          Padding(
+            padding: EdgeInsets.only(left: row ? 2 : 0, bottom: tab ? 2 : 0),
+            child: child,
+          )
+        else
+          child,
+        if (selected)
+          Positioned(
+            top: name == 'tab' ? null : 0,
+            bottom: name == 'pane' ? null : 0,
+            left: 0,
+            right: name == 'row' ? null : 0,
+            height: name == 'row' ? null : 2,
+            width: name == 'row' ? 2 : null,
+            child: IgnorePointer(
+              child: !row && !tab
+                  ? line
+                  : AnimatedBuilder(
+                      animation: _glide,
+                      child: line,
+                      builder: (_, child) => Transform.translate(
+                        offset:
+                            (row
+                                ? Offset(0, _origin.dy)
+                                : Offset(_origin.dx, 0)) *
+                            (_reduced
+                                ? 0
+                                : 1 - Motion.inOut.transform(_glide.value)),
+                        child: child,
+                      ),
+                    ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -522,7 +795,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                 ToolButton(
                   'New session (Ctrl+T)',
                   Icons.add,
-                  app.canWrite ? () => newSession(context, app) : null,
+                  app.canWrite ? _newTab : null,
                   dense: true,
                 ),
               ],
@@ -540,7 +813,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ),
           ),
           Expanded(
-            child: SessionList(app: app, filter: _filter.text, dense: true),
+            child: SessionList(
+              app: app,
+              filter: _filter.text,
+              dense: true,
+              wrapRow: (_, session, child) =>
+                  _marked('row', session, session.sid == app.selected, child),
+            ),
           ),
         ],
       ),
@@ -599,7 +878,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                 scrollDirection: Axis.horizontal,
                 buildDefaultDragHandles: false,
                 itemCount: app.tabs.length,
-                onReorderItem: app.reorder,
+                onReorderItem: (from, to) {
+                  app.reorder(from, to);
+                  _order = app.tabs.toList();
+                },
                 itemBuilder: (context, index) {
                   final sid = app.tabs[index];
                   final session = app.sessions[sid];
@@ -607,85 +889,121 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                     return SizedBox.shrink(key: ValueKey(sid));
                   }
                   final active = app.selected == sid;
-                  return Padding(
-                    key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
+                  final tab = Padding(
                     padding: pills ? const EdgeInsets.all(3) : EdgeInsets.zero,
-                    child: Material(
-                      color: !active || style == HeaderStyle.underline
-                          ? c.deck
-                          : pills
-                          ? c.signal.withValues(alpha: .12)
-                          : c.ink,
-                      shape: pills
-                          ? RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(c.radius),
-                              side: active
-                                  ? BorderSide(color: c.signal)
-                                  : BorderSide.none,
-                            )
-                          : Border(
-                              right: style == HeaderStyle.tabs
-                                  ? BorderSide(color: c.rule)
-                                  : BorderSide.none,
-                              bottom: BorderSide(
-                                color: active ? c.signal : c.rule,
-                                width: active ? 2 : 1,
+                    child: _marked(
+                      'tab',
+                      session,
+                      active,
+                      Material(
+                        color: !active || style == HeaderStyle.underline
+                            ? c.deck
+                            : pills
+                            ? c.signal.withValues(alpha: .12)
+                            : c.ink,
+                        shape: pills
+                            ? RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(c.radius),
+                                side: active
+                                    ? BorderSide(color: c.signal)
+                                    : BorderSide.none,
+                              )
+                            : Border(
+                                right: style == HeaderStyle.tabs
+                                    ? BorderSide(color: c.rule)
+                                    : BorderSide.none,
+                                bottom: BorderSide(color: c.rule),
                               ),
-                            ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ReorderableDragStartListener(
-                            index: index,
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.grab,
-                              child: Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Icon(
-                                  Icons.drag_indicator,
-                                  size: 14,
-                                  color: c.muted,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ReorderableDragStartListener(
+                              index: index,
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.grab,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.drag_indicator,
+                                    size: 14,
+                                    color: c.muted,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 135),
-                            child: InkWell(
-                              onTap: () => app.select(sid),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    session.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      height: 1.25,
-                                      fontWeight: active
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 135),
+                              child: InkWell(
+                                onTap: () => app.select(sid),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      session.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.25,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                      ),
                                     ),
-                                  ),
-                                  SessionBadge(app: app, session: session),
-                                ],
+                                    SessionBadge(app: app, session: session),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 3),
-                          ToolButton(
-                            'Close ${session.title}',
-                            Icons.close,
-                            app.canWrite
-                                ? () => closeSession(context, app, session)
-                                : null,
-                            dense: true,
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            ToolButton(
+                              'Close ${session.title}',
+                              Icons.close,
+                              app.canWrite ? () => _closeTab(session) : null,
+                              dense: true,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
+                  );
+                  final entering = sid == _entering;
+                  final shift = _shifts[sid] ?? 0;
+                  return KeyedSubtree(
+                    key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
+                    child: !entering && shift == 0
+                        ? tab
+                        : AnimatedBuilder(
+                            animation: _change,
+                            child: entering
+                                ? FadeTransition(
+                                    opacity: _change.drive(
+                                      CurveTween(curve: Curves.ease),
+                                    ),
+                                    child: tab,
+                                  )
+                                : tab,
+                            builder: (_, child) => Transform.translate(
+                              offset: Offset(
+                                _reduced
+                                    ? 0
+                                    : entering
+                                    ? Motion.offset *
+                                          (1 -
+                                              Motion.out.transform(
+                                                _change.value,
+                                              ))
+                                    : shift *
+                                          (1 -
+                                              Motion.inOut.transform(
+                                                _change.value,
+                                              )),
+                                0,
+                              ),
+                              child: child,
+                            ),
+                          ),
                   );
                 },
               ),
@@ -717,7 +1035,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   if (MediaQuery.sizeOf(context).width < 1040) {
                     unawaited(showDetails(context, app, session));
                   } else {
-                    setState(() => _details = !_details);
+                    _toggleDetails();
                   }
                 },
                 selected: _details && MediaQuery.sizeOf(context).width >= 1040,
@@ -733,7 +1051,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ToolButton(
               'New session',
               Icons.add,
-              app.canWrite ? () => newSession(context, app) : null,
+              app.canWrite ? _newTab : null,
               dense: true,
             ),
             const SizedBox(width: 4),
@@ -748,13 +1066,15 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     if (handle == null) return const SizedBox.shrink();
     final key = _paneKeys.putIfAbsent(session.sid, GlobalKey.new);
     if (key.currentState == null) app.restoreScroll(session.sid);
-    return TerminalPane(
+    final pane = TerminalPane(
       key: key,
       app: app,
       session: session,
       handle: handle,
+      deferResize: secondary && _holdGrid,
       search: _searchSid == session.sid,
-      closeSearch: () => setState(() => _searchSid = null),
+      instantSearch: _instantSearch,
+      closeSearch: () => _setSearch(null),
       onKeyEvent: _shortcuts,
       actions: [
         if (!_full) SessionActions(app: app, session: session),
@@ -769,41 +1089,82 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           ToolButton(
             'Remove split pane',
             Icons.close_fullscreen,
-            () => app.setSplit(null, vertical: app.splitVertical),
+            _removeSplit,
             dense: true,
           ),
       ],
     );
+    final c = DerminalTheme.of(context);
+    final focused = !_full && app.split != null && app.focusedPane == app.split;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(c.radius),
+      child: _marked(
+        'pane',
+        session,
+        secondary == focused,
+        DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(c.radius),
+            border: Border.all(color: c.rule),
+          ),
+          child: ColoredBox(color: c.ink, child: pane),
+        ),
+      ),
+    );
   }
+
+  Widget _fade(Object id, Widget child, {Duration duration = Motion.fade}) =>
+      AnimatedSwitcher(
+        duration: duration,
+        switchInCurve: Curves.ease,
+        switchOutCurve: Curves.ease,
+        layoutBuilder: (current, outgoing) => Stack(
+          alignment: Alignment.centerLeft,
+          children: [
+            for (final old in outgoing)
+              ExcludeFocus(child: IgnorePointer(child: old)),
+            ?current,
+          ],
+        ),
+        child: KeyedSubtree(key: ValueKey(id), child: child),
+      );
 
   Widget _stage(BuildContext context) {
     final primary = app.current;
     if (primary == null) {
-      return EmptyWorkspace(
-        title: app.online
-            ? 'No terminal open'
-            : app.status == LinkStatus.stopped
-            ? 'Host stopped'
-            : 'Connecting to the host',
-        message: app.online
-            ? 'Start a session or open one from the sidebar.'
-            : app.statusDetail ?? 'The host runs your sessions on this PC.',
-        action: app.online
-            ? FilledButton.icon(
-                onPressed: () => newSession(context, app),
-                icon: const Icon(Icons.add),
-                label: const Text('New session'),
-              )
-            : app.status == LinkStatus.retrying ||
-                  app.status == LinkStatus.stopped ||
-                  app.status == LinkStatus.blocked
-            ? OutlinedButton(
-                onPressed: app.retryNow,
-                child: Text(
-                  app.status == LinkStatus.stopped ? 'Start host' : 'Reconnect',
-                ),
-              )
-            : null,
+      final title = app.online
+          ? 'No terminal open'
+          : app.status == LinkStatus.stopped
+          ? 'Host stopped'
+          : 'Connecting to the host';
+      return _fade(
+        title,
+        EmptyWorkspace(
+          title: title,
+          message: app.online
+              ? 'Start a session or open one from the sidebar.'
+              : app.statusDetail ?? 'The host runs your sessions on this PC.',
+          action: app.online
+              ? FilledButton.icon(
+                  onPressed: _newTab,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New session'),
+                )
+              : app.status == LinkStatus.retrying ||
+                    app.status == LinkStatus.stopped ||
+                    app.status == LinkStatus.blocked
+              ? OutlinedButton(
+                  onPressed: app.retryNow,
+                  child: Text(
+                    app.status == LinkStatus.stopped
+                        ? 'Start host'
+                        : 'Reconnect',
+                  ),
+                )
+              : null,
+        ),
+        duration: Motion.viewFade,
       );
     }
     final second = _full ? null : app.sessions[app.split];
@@ -855,14 +1216,17 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   if (_guide.value case final value?) app.resizeSplit(value);
                   _guide.value = null;
                 },
-                child: ColoredBox(
-                  color: c.deck,
-                  child: Center(
-                    child: ColoredBox(
-                      color: c.rule,
-                      child: SizedBox(
-                        width: vertical ? 1 : 21,
-                        height: vertical ? 21 : 1,
+                child: Builder(
+                  builder: (context) => ColoredBox(
+                    key: const ValueKey('split-grip'),
+                    color: Focus.of(context).hasFocus ? c.signal : c.deck,
+                    child: Center(
+                      child: ColoredBox(
+                        color: c.rule,
+                        child: SizedBox(
+                          width: vertical ? 1 : 21,
+                          height: vertical ? 21 : 1,
+                        ),
                       ),
                     ),
                   ),
@@ -871,46 +1235,77 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ),
           ),
         );
-        return Stack(
-          fit: StackFit.expand,
+        final boundary = extent * app.splitFraction;
+        final incoming = Flex(
+          direction: vertical ? Axis.horizontal : Axis.vertical,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Flex(
-              direction: vertical ? Axis.horizontal : Axis.vertical,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: vertical ? extent * app.splitFraction : null,
-                  height: vertical ? null : extent * app.splitFraction,
-                  child: _pane(primary),
-                ),
-                SizedBox(
-                  width: vertical ? 6 : null,
-                  height: vertical ? null : 6,
-                  child: grip,
-                ),
-                Expanded(child: _pane(second, secondary: true)),
-              ],
+            SizedBox(
+              width: vertical ? 6 : null,
+              height: vertical ? null : 6,
+              child: grip,
             ),
-            ValueListenableBuilder<double?>(
-              valueListenable: _guide,
-              builder: (_, fraction, _) {
-                if (fraction == null) return const SizedBox.shrink();
-                final offset = extent * fraction + 2;
-                return Positioned(
-                  left: vertical ? offset : 0,
-                  top: vertical ? 0 : offset,
-                  width: vertical ? 2 : limits.maxWidth,
-                  height: vertical ? limits.maxHeight : 2,
-                  child: IgnorePointer(
-                    child: ColoredBox(
-                      key: const ValueKey('split-guide'),
-                      color: c.signal,
-                    ),
-                  ),
-                );
-              },
-            ),
+            Expanded(child: _pane(second, secondary: true)),
           ],
+        );
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                width: !_holdGrid && vertical ? boundary : limits.maxWidth,
+                height: !_holdGrid && !vertical ? boundary : limits.maxHeight,
+                child: _pane(primary),
+              ),
+              Positioned(
+                left: vertical ? boundary : 0,
+                top: vertical ? 0 : boundary,
+                right: 0,
+                bottom: 0,
+                child: RepaintBoundary(
+                  child: _reduced
+                      ? FadeTransition(
+                          opacity: _splitProgress.drive(
+                            CurveTween(curve: Curves.ease),
+                          ),
+                          child: incoming,
+                        )
+                      : SlideTransition(
+                          position: _splitProgress.drive(
+                            Tween<Offset>(
+                              begin: vertical
+                                  ? const Offset(1, 0)
+                                  : const Offset(0, 1),
+                              end: Offset.zero,
+                            ).chain(CurveTween(curve: Motion.drawer)),
+                          ),
+                          child: incoming,
+                        ),
+                ),
+              ),
+              ValueListenableBuilder<double?>(
+                valueListenable: _guide,
+                builder: (_, fraction, _) {
+                  if (fraction == null) return const SizedBox.shrink();
+                  final offset = extent * fraction + 2;
+                  return Positioned(
+                    left: vertical ? offset : 0,
+                    top: vertical ? 0 : offset,
+                    width: vertical ? 2 : limits.maxWidth,
+                    height: vertical ? limits.maxHeight : 2,
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        key: const ValueKey('split-guide'),
+                        color: c.signal,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         );
       },
     );
@@ -926,6 +1321,17 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
       false => 'Not listening on Tailscale',
       null => 'Tailscale status unavailable',
     };
+    final message = !app.online && app.statusDetail != null
+        ? app.statusDetail!
+        : remote;
+    final retry =
+        app.status == LinkStatus.retrying ||
+        app.status == LinkStatus.stopped ||
+        app.status == LinkStatus.blocked;
+    final account = app.hostSupports('claude_account');
+    final action = app.status == LinkStatus.stopped
+        ? 'Start host'
+        : 'Reconnect';
     return Material(
       color: c.deck,
       child: Padding(
@@ -934,52 +1340,39 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           height: 31,
           child: Row(
             children: [
-              LinkReadout(app),
+              _fade(app.status, LinkReadout(app)),
               const SizedBox(width: 11),
-              if (!app.online && app.statusDetail != null)
-                Expanded(
-                  child: Text(
-                    app.statusDetail!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: c.muted),
-                  ),
-                )
-              else
-                Expanded(
-                  child: Text(
-                    remote,
+              Expanded(
+                child: _fade(
+                  message,
+                  Text(
+                    message,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.muted, fontSize: 12),
                   ),
                 ),
-              if (app.status == LinkStatus.retrying ||
-                  app.status == LinkStatus.stopped ||
-                  app.status == LinkStatus.blocked)
-                TextButton(
-                  onPressed: app.retryNow,
-                  child: Text(
-                    app.status == LinkStatus.stopped
-                        ? 'Start host'
-                        : 'Reconnect',
-                  ),
-                )
-              else if (app.hostSupports('claude_account'))
-                Flexible(
-                  flex: 2,
-                  child: ClaudeAccountReadout(app, compact: true),
-                )
-              else
-                Flexible(
-                  flex: 2,
-                  child: Text(
-                    'Sessions keep running when you close the window.',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.muted, fontSize: 11),
-                  ),
+              ),
+              Flexible(
+                flex: 2,
+                child: _fade(
+                  retry
+                      ? action
+                      : account
+                      ? (app.claudeAccount.state, app.claudeAccount.method)
+                      : 'hint',
+                  retry
+                      ? TextButton(onPressed: app.retryNow, child: Text(action))
+                      : account
+                      ? ClaudeAccountReadout(app, compact: true)
+                      : Text(
+                          'Sessions keep running when you close the window.',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.muted, fontSize: 11),
+                        ),
                 ),
+              ),
             ],
           ),
         ),
@@ -990,30 +1383,102 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   @override
   Widget build(BuildContext context) {
     if (_full) _tabTarget = null;
-    final pane = _stage(context);
-    final sidebarRight =
-        DerminalTheme.of(context).layout.sidebarSide == SidebarSide.right;
-    final details = _details && MediaQuery.sizeOf(context).width >= 1040
+    final c = DerminalTheme.of(context);
+    final pane = ColoredBox(
+      color: c.deck,
+      child: Padding(
+        padding: EdgeInsets.all(_full ? 0 : c.paneGutter),
+        child: _stage(context),
+      ),
+    );
+    final sidebarRight = c.layout.sidebarSide == SidebarSide.right;
+    final details = MediaQuery.sizeOf(context).width >= 1040
         ? app.current
         : null;
     return Scaffold(
-      body: Focus(
-        autofocus: true,
-        onKeyEvent: _shortcuts,
-        child: _full
-            ? pane
-            : Column(
-                children: [
-                  _titleBar(context),
-                  const Divider(),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        if (_sidebar && !sidebarRight) ...[
-                          _sidebarPanel(context),
-                          const VerticalDivider(),
-                        ],
-                        Expanded(
+      body: Listener(
+        onPointerUp: (_) {
+          _pointerUp = true;
+          scheduleMicrotask(() => _pointerUp = false);
+        },
+        child: Focus(
+          autofocus: true,
+          onKeyEvent: _shortcuts,
+          child: _full
+              ? pane
+              : Column(
+                  children: [
+                    _titleBar(context),
+                    const Divider(),
+                    Expanded(
+                      child: PanelSlide(
+                        open: _details && details != null,
+                        extent: 251,
+                        clicks: _detailsClicks,
+                        onSettled: _revealTab,
+                        panel: Material(
+                          color: c.deck,
+                          child: Row(
+                            children: [
+                              const VerticalDivider(width: 1),
+                              if (details != null)
+                                SizedBox(
+                                  width: 250,
+                                  child: Column(
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          12,
+                                          3,
+                                          3,
+                                          3,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            const Expanded(
+                                              child: Text(
+                                                'Session details',
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                            ToolButton(
+                                              'Hide session details',
+                                              Icons.close,
+                                              _toggleDetails,
+                                              dense: true,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const Divider(),
+                                      Expanded(
+                                        child: SessionDetails(
+                                          app: app,
+                                          session: details,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        child: PanelSlide(
+                          open: _sidebar,
+                          left: !sidebarRight,
+                          extent: 226,
+                          clicks: _sidebarClicks,
+                          onSettled: _revealTab,
+                          panel: Row(
+                            children: [
+                              if (sidebarRight) const VerticalDivider(width: 1),
+                              _sidebarPanel(context),
+                              if (!sidebarRight)
+                                const VerticalDivider(width: 1),
+                            ],
+                          ),
                           child: Column(
                             children: [
                               _tabs(context),
@@ -1022,60 +1487,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                             ],
                           ),
                         ),
-                        if (_sidebar && sidebarRight) ...[
-                          const VerticalDivider(),
-                          _sidebarPanel(context),
-                        ],
-                        if (details != null) ...[
-                          const VerticalDivider(),
-                          SizedBox(
-                            width: 250,
-                            child: Column(
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    3,
-                                    3,
-                                    3,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Expanded(
-                                        child: Text(
-                                          'Session details',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                      ),
-                                      ToolButton(
-                                        'Hide session details',
-                                        Icons.close,
-                                        () => setState(() => _details = false),
-                                        dense: true,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const Divider(),
-                                Expanded(
-                                  child: SessionDetails(
-                                    app: app,
-                                    session: details,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
-                  ),
-                  const Divider(),
-                  _status(context),
-                ],
-              ),
+                    const Divider(),
+                    _status(context),
+                  ],
+                ),
+        ),
       ),
     );
   }
@@ -1084,15 +1502,101 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   void dispose() {
     if (_listener case final wm.ListenerId id) _window?.removeListener(id);
     app.removeListener(_updateStopItem);
+    app.removeListener(_tabsChanged);
+    _glide.dispose();
+    _change.dispose();
     _trayIcon?.dispose();
     _trayMenu?.dispose();
     _trayImage?.dispose();
     FocusManager.instance.removeListener(_trackPane);
     _strip.dispose();
     _guide.dispose();
+    _splitProgress.dispose();
+    _pairPulse.dispose();
     _paneKeys.clear();
     _tabKeys.clear();
     _filter.dispose();
+    super.dispose();
+  }
+}
+
+class _TitleFeedback extends StatefulWidget {
+  const _TitleFeedback({required this.child});
+  final Widget child;
+
+  @override
+  State<_TitleFeedback> createState() => _TitleFeedbackState();
+}
+
+class _TitleFeedbackState extends State<_TitleFeedback>
+    with TickerProviderStateMixin {
+  late final _hover = AnimationController(
+    vsync: this,
+    duration: Motion.hover,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  late final _press = AnimationController(
+    vsync: this,
+    duration: Motion.press,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = DerminalTheme.of(context);
+    // A themed button may already scale its foreground on pointer press.
+    final theme = Theme.of(context);
+    final style = widget.child is ToolButton
+        ? theme.iconButtonTheme.style
+        : theme.textButtonTheme.style;
+    final scale = !Motion.reduced(context) && style?.backgroundBuilder == null;
+    return MouseRegion(
+      onEnter: (_) => _hover.forward(),
+      onExit: (_) => _hover.reverse(),
+      child: Listener(
+        onPointerDown: (_) {
+          if (scale) _press.forward();
+        },
+        onPointerUp: (_) => _press.reverse(),
+        onPointerCancel: (_) => _press.reverse(),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: FadeTransition(
+                  key: const ValueKey('title-hover'),
+                  opacity: _hover.drive(CurveTween(curve: Curves.ease)),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(c.radius),
+                      color: c.signal.withValues(alpha: .1),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ScaleTransition(
+              scale: !scale
+                  ? kAlwaysCompleteAnimation
+                  : _press.drive(
+                      Tween(
+                        begin: 1.0,
+                        end: Motion.pressScale,
+                      ).chain(CurveTween(curve: Motion.out)),
+                    ),
+              child: widget.child,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _hover.dispose();
+    _press.dispose();
     super.dispose();
   }
 }
