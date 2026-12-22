@@ -321,7 +321,13 @@ Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
         !identical(handle, app.terminalFor(sid))) {
       return;
     }
-    await File(location.path).writeAsString(handle.terminal.buffer.getText());
+    final terminal = handle.terminal;
+    final output = terminal.mainBuffer.getText();
+    await File(location.path).writeAsString(
+      terminal.isUsingAltBuffer
+          ? '$output\n--- Alternate screen ---\n${terminal.altBuffer.getText()}'
+          : output,
+    );
     if (!context.mounted) return;
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('DERMINAL saved output.')));

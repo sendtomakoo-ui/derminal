@@ -59,6 +59,21 @@ class _MouseHandler extends TerminalMouseHandler {
   }
 }
 
+class _NewlineHandler implements TerminalInputHandler {
+  const _NewlineHandler();
+
+  @override
+  String? call(TerminalKeyboardEvent event) {
+    if (!event.ctrl &&
+        (event.shift || event.alt) &&
+        (event.key == TerminalKey.enter ||
+            event.key == TerminalKey.numpadEnter)) {
+      return '\x1b\r';
+    }
+    return null;
+  }
+}
+
 class TerminalSession {
   TerminalSession(this._output, this._resize, this._maxLines, this._desktop) {
     reset(0);
@@ -90,6 +105,10 @@ class TerminalSession {
     terminal = Terminal(
       maxLines: _maxLines,
       mouseHandler: const _MouseHandler(),
+      inputHandler: const CascadeInputHandler([
+        _NewlineHandler(),
+        defaultInputHandler,
+      ]),
       platform: _desktop
           ? TerminalTargetPlatform.windows
           : TerminalTargetPlatform.android,
