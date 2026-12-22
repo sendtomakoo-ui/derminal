@@ -1,4 +1,4 @@
-import 'dart:ui';
+import 'dart:ui' hide TextStyle;
 import 'package:flutter/painting.dart';
 
 import 'package:xterm/src/ui/palette_builder.dart';
@@ -25,7 +25,7 @@ class TerminalPainter {
   /// cell no longer produces the same visual output. For example, when
   /// [_textStyle] is changed, or when the system font changes.
   final _paragraphCache = ParagraphCache<int>(10240);
-  final _lineCache = ParagraphCache<String>(256);
+  final _runCache = ParagraphCache<(String, int, int)>(512);
 
   TerminalStyle get textStyle => _textStyle;
   TerminalStyle _textStyle;
@@ -33,8 +33,7 @@ class TerminalPainter {
     if (value == _textStyle) return;
     _textStyle = value;
     _cellSize = _measureCharSize();
-    _paragraphCache.clear();
-    _lineCache.clear();
+    _clearParagraphs();
   }
 
   TextScaler get textScaler => _textScaler;
@@ -43,8 +42,7 @@ class TerminalPainter {
     if (value == _textScaler) return;
     _textScaler = value;
     _cellSize = _measureCharSize();
-    _paragraphCache.clear();
-    _lineCache.clear();
+    _clearParagraphs();
   }
 
   TerminalTheme get theme => _theme;
@@ -53,8 +51,7 @@ class TerminalPainter {
     if (value == _theme) return;
     _theme = value;
     _colorPalette = PaletteBuilder(value).build();
-    _paragraphCache.clear();
-    _lineCache.clear();
+    _clearParagraphs();
   }
 
   Size _measureCharSize() {
@@ -86,8 +83,7 @@ class TerminalPainter {
   /// clear cached state related to font rendering.
   void clearFontCache() {
     _cellSize = _measureCharSize();
-    _paragraphCache.clear();
-    _lineCache.clear();
+    _clearParagraphs();
   }
 
   /// Paints the cursor based on the current cursor type.
@@ -142,48 +138,66 @@ class TerminalPainter {
     );
   }
 
-  // A plain ASCII row can be submitted as one paragraph. Keep the cell
-  // painter for styled text, wide glyphs, gaps and non-monospace fallbacks.
-  bool _paintPlainLine(Canvas canvas, Offset offset, BufferLine line) {
-    final chars = StringBuffer();
-    for (var i = 0; i < line.length; i++) {
-      if (line.getAttributes(i) != 0 ||
-          line.getForeground(i) != 0 ||
-          line.getBackground(i) != 0) {
-        return false;
-      }
-      final code = line.getCodePoint(i);
-      if (code == 0) continue;
-      if (i != chars.length ||
-          code < 0x20 ||
-          code > 0x7e ||
-          line.getWidth(i) != 1) {
-        return false;
-      }
-      chars.writeCharCode(code);
-    }
-    if (chars.isEmpty) return true;
-    final text = chars.toString();
-    var paragraph = _lineCache.getLayoutFromCache(text);
-    if (paragraph == null) {
-      // Keep code sequences such as -> and != as separate cell glyphs.
-      final style = _textStyle.toTextStyle(color: _theme.foreground).copyWith(
-        fontFeatures: const [
-          FontFeature.disable('liga'),
-          FontFeature.disable('clig'),
-          FontFeature.disable('calt'),
-          FontFeature.disable('kern'),
-        ],
-      );
-      paragraph =
-          _lineCache.performAndCacheLayout(text, style, _textScaler, text);
-    }
-    final gridWidth = text.length * _cellSize.width;
-    if ((paragraph.maxIntrinsicWidth - gridWidth).abs() > .01) {
+  void _clearParagraphs() {
+    _paragraphCache.clear();
+    _runCache.clear();
+  }
+
+  void dispose() => _clearParagraphs();
+
+  // Check every glyph, not just the total width: a fallback font could
+  // compensate a narrow glyph with a wider one later in the string.
+  bool _fitsGrid(Paragraph paragraph, int length) {
+    final width = _cellSize.width;
+    if ((paragraph.maxIntrinsicWidth - length * width).abs() > .01) {
       return false;
     }
-    canvas.drawParagraph(paragraph, offset);
+    for (var i = 0; i < length; i++) {
+      final glyph = paragraph.getGlyphInfoAt(i);
+      if (glyph == null ||
+          glyph.graphemeClusterCodeUnitRange.start != i ||
+          glyph.graphemeClusterCodeUnitRange.end != i + 1 ||
+          (glyph.graphemeClusterLayoutBounds.left - i * width).abs() > .01 ||
+          (glyph.graphemeClusterLayoutBounds.width - width).abs() > .01) {
+        return false;
+      }
+    }
     return true;
+  }
+
+  Paragraph? _layoutRun(String text, CellData cell) {
+    final style = _foregroundStyle(cell).copyWith(
+      fontFeatures: const [
+        FontFeature.disable('liga'),
+        FontFeature.disable('clig'),
+        FontFeature.disable('calt'),
+        FontFeature.disable('kern'),
+      ],
+    );
+    final paragraph = ParagraphCache.layout(text, style, _textScaler);
+    if (_fitsGrid(paragraph, text.length)) return paragraph;
+    paragraph.dispose();
+    return null;
+  }
+
+  // Keep background/glyph order, underlined spaces, and wide or fallback
+  // glyphs on the original path. Each new run starts on its own grid column.
+  int _runEnd(BufferLine line, int start, CellData cell) {
+    if (cell.flags & (CellFlags.inverse | CellFlags.underline) != 0 ||
+        cell.background != 0) {
+      return start;
+    }
+    var end = start;
+    while (end < line.length &&
+        line.getWidth(end) == 1 &&
+        line.getCodePoint(end) >= 0x20 &&
+        line.getCodePoint(end) <= 0x7e &&
+        line.getForeground(end) == cell.foreground &&
+        line.getAttributes(end) == cell.flags &&
+        line.getBackground(end) == 0) {
+      end++;
+    }
+    return end;
   }
 
   /// Paints [line] to [canvas] at [offset]. The x offset of [offset] is usually
@@ -193,21 +207,44 @@ class TerminalPainter {
     Offset offset,
     BufferLine line,
   ) {
-    if (_paintPlainLine(canvas, offset, line)) return;
-    final cellData = CellData.empty();
-    final cellWidth = _cellSize.width;
-
-    for (var i = 0; i < line.length; i++) {
-      line.getCellData(i, cellData);
-
-      final charWidth = cellData.content >> CellContent.widthShift;
-      final cellOffset = offset.translate(i * cellWidth, 0);
-
-      paintCell(canvas, cellOffset, cellData);
-
-      if (charWidth == 2) {
-        i++;
+    final cell = CellData.empty();
+    final width = _cellSize.width;
+    for (var i = 0; i < line.length;) {
+      line.getCellData(i, cell);
+      final end = _runEnd(line, i, cell);
+      if (end == i) {
+        paintCell(canvas, offset.translate(i * width, 0), cell);
+        i += line.getWidth(i) == 2 ? 2 : 1;
+        continue;
       }
+
+      // Exclude padding before checking intrinsic width. These spaces have
+      // no underline or background, so skipping them cannot erase any ink.
+      var inkEnd = end;
+      while (inkEnd > i && line.getCodePoint(inkEnd - 1) == 0x20) {
+        inkEnd--;
+      }
+      if (inkEnd - i > 1) {
+        final chars = StringBuffer();
+        for (var j = i; j < inkEnd; j++) {
+          chars.writeCharCode(line.getCodePoint(j));
+        }
+        final text = chars.toString();
+        final paragraph = _runCache.get(
+          (text, cell.foreground, cell.flags),
+          () => _layoutRun(text, cell),
+        );
+        if (paragraph != null) {
+          canvas.drawParagraph(paragraph, offset.translate(i * width, 0));
+          i = end;
+          continue;
+        }
+      }
+      for (var j = i; j < inkEnd; j++) {
+        line.getCellData(j, cell);
+        paintCell(canvas, offset.translate(j * width, 0), cell);
+      }
+      i = end;
     }
   }
 
@@ -225,25 +262,8 @@ class TerminalPainter {
     if (charCode == 0) return;
 
     final cacheKey = cellData.getHash() ^ _textScaler.hashCode;
-    var paragraph = _paragraphCache.getLayoutFromCache(cacheKey);
-
-    if (paragraph == null) {
+    final paragraph = _paragraphCache.get(cacheKey, () {
       final cellFlags = cellData.flags;
-
-      var color = cellFlags & CellFlags.inverse == 0
-          ? resolveForegroundColor(cellData.foreground)
-          : resolveBackgroundColor(cellData.background);
-
-      if (cellData.flags & CellFlags.faint != 0) {
-        color = color.withOpacity(0.5);
-      }
-
-      final style = _textStyle.toTextStyle(
-        color: color,
-        bold: cellFlags & CellFlags.bold != 0,
-        italic: cellFlags & CellFlags.italic != 0,
-        underline: cellFlags & CellFlags.underline != 0,
-      );
 
       // Flutter does not draw an underline below a space which is not between
       // other regular characters. As only single characters are drawn, this
@@ -256,15 +276,24 @@ class TerminalPainter {
         char = String.fromCharCode(0xA0);
       }
 
-      paragraph = _paragraphCache.performAndCacheLayout(
-        char,
-        style,
-        _textScaler,
-        cacheKey,
-      );
-    }
+      return ParagraphCache.layout(
+          char, _foregroundStyle(cellData), _textScaler);
+    });
+    canvas.drawParagraph(paragraph!, offset);
+  }
 
-    canvas.drawParagraph(paragraph, offset);
+  TextStyle _foregroundStyle(CellData cell) {
+    final flags = cell.flags;
+    var color = flags & CellFlags.inverse == 0
+        ? resolveForegroundColor(cell.foreground)
+        : resolveBackgroundColor(cell.background);
+    if (flags & CellFlags.faint != 0) color = color.withAlpha(128);
+    return _textStyle.toTextStyle(
+      color: color,
+      bold: flags & CellFlags.bold != 0,
+      italic: flags & CellFlags.italic != 0,
+      underline: flags & CellFlags.underline != 0,
+    );
   }
 
   /// Paints the background of a cell represented by [cellData] to [canvas] at
