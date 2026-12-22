@@ -270,6 +270,7 @@ class AppState extends ChangeNotifier {
   int _pairEpoch = 0;
   bool _disposed = false;
   bool _ranNotificationSetup = false;
+  final _scrollGaps = <String, double>{};
   double _savedGap = 0;
   int? _savedOffset;
   String? _restoredSid;
@@ -427,7 +428,7 @@ class AppState extends ChangeNotifier {
     if (_disposed || sid == null || sid.isEmpty) return;
     if (sessions.containsKey(sid)) {
       select(sid);
-    } else {
+    } else if (!gotSessions) {
       _launchSid = sid;
     }
   }
@@ -851,11 +852,12 @@ class AppState extends ChangeNotifier {
           _saveMutes();
         }
         gotSessions = true;
-        final restore = _launchSid ?? selected ?? _restoredSid;
+        final launch = sessions.containsKey(_launchSid) ? _launchSid : null;
+        final restore = launch ?? selected ?? _restoredSid;
         if (restore != null && sessions.containsKey(restore)) {
           select(
             restore,
-            openOnMobile: _launchSid != null || mobileTerminal,
+            openOnMobile: launch != null || mobileTerminal,
             restoring: restore == _restoredSid,
           );
         } else if (desktop && selected == null && sessions.isNotEmpty) {
@@ -1018,7 +1020,9 @@ class AppState extends ChangeNotifier {
   void _remove(String sid) {
     sessions.remove(sid);
     _idleAlerts.remove(sid);
-    tabs.remove(sid);
+    _scrollGaps.remove(sid);
+    final index = tabs.indexOf(sid);
+    if (index >= 0) tabs.removeAt(index);
     _replays.remove(sid)?.controller.dispose();
     final terminal = _terminals.remove(sid);
     if (terminal != null) _retire(terminal);
@@ -1034,9 +1038,13 @@ class AppState extends ChangeNotifier {
         selected = other;
         if (!tabs.contains(other)) tabs.add(other);
       } else {
-        selected = tabs.where(sessions.containsKey).firstOrNull;
+        final pivot = index < 0 ? 0 : index;
+        selected =
+            tabs.skip(pivot).where(sessions.containsKey).firstOrNull ??
+            tabs.take(pivot).where(sessions.containsKey).lastOrNull;
+        if (selected case final sid?) restoreScroll(sid);
       }
-      _savedGap = 0;
+      _savedGap = _scrollGaps[selected] ?? 0;
       _savedOffset = null;
       if (selected == null) mobileTerminal = false;
     }
@@ -1056,7 +1064,8 @@ class AppState extends ChangeNotifier {
   void select(String sid, {bool openOnMobile = true, bool restoring = false}) {
     if (!sessions.containsKey(sid)) return;
     if (selected != sid && !restoring) {
-      _savedGap = 0;
+      if (split != sid) restoreScroll(sid);
+      _savedGap = _scrollGaps[sid] ?? 0;
       _savedOffset = null;
     }
     if (selected != sid) focusedPane = null;
@@ -1068,6 +1077,7 @@ class AppState extends ChangeNotifier {
     if (restoring) {
       terminal.restoreOffset = _savedOffset;
       terminal.restoreGap = _savedGap;
+      _scrollGaps[sid] = _savedGap;
     }
     _syncSubscriptions();
     _persistView();
@@ -1091,6 +1101,7 @@ class AppState extends ChangeNotifier {
         (selected == null || sid == selected || !sessions.containsKey(sid))) {
       return;
     }
+    if (sid != null && split != sid) restoreScroll(sid);
     split = sid;
     splitVertical = vertical;
     _syncSubscriptions();
@@ -1552,7 +1563,14 @@ class AppState extends ChangeNotifier {
     _save(() => _prefs.setInt('scrollback', scrollback));
   }
 
+  void restoreScroll(String sid) {
+    final terminal = _terminals[sid];
+    if (terminal != null) terminal.restoreGap ??= _scrollGaps[sid];
+  }
+
   void saveScroll(String sid, double bottomGap) {
+    if (!sessions.containsKey(sid)) return;
+    _scrollGaps[sid] = bottomGap;
     if (selected != sid) return;
     _savedGap = bottomGap;
     _persistView();
