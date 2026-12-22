@@ -3,6 +3,7 @@
 ## 1.3.0+8 — local build, 2026-12-22
 
 - [PowerShell + Claude](INSTALL.md#new-sessions) now shows when Claude is working, waiting or asking for approval. It tracks the conversation, folder, model and token use. After Claude exits, choose "Resume conversation" on that session to reopen it in a new PowerShell terminal.
+- When you [rename a session](INSTALL.md#rename-a-session), choose where the name applies: only in DERMINAL, temporarily until the session ends, or everywhere, including in Claude.
 - Search finds text across wrapped lines and updates as output arrives. It keeps your selected match and scroll position while the match is still available.
 - On Windows, press Ctrl+K, use the arrow keys to choose a command and press Enter. "Save output to file…" now includes the main screen and, if active, the alternate screen.
 - On Android, [App lock](INSTALL.md#android) accepts your screen lock or biometrics and asks Android to block screenshots. You can filter disconnected sessions separately from exited ones.
@@ -20,7 +21,7 @@
 - The host checks remote folders before opening them. Timed-out connections no longer count as failed sign-ins. Failed sign-ins and denied pairings can occupy at most 1,000 of the 10,000 audit entries.
 - The Windows uninstaller warns before stopping a running host in interactive mode. It removes the host's startup entry even if you enabled it in Settings.
 
-[Protocol v1](../docs/PROTOCOL.md#capabilities-and-initial-state) adds `powershell_resume` and `audit_paging`, plus optional `controllerName` in session details and `ip` in pairing requests.
+[Protocol v1](../docs/PROTOCOL.md#capabilities-and-initial-state) adds `powershell_resume`, `audit_paging` and `session_names`, plus optional `controllerName` and `savedTitle` in session details and `ip` in pairing requests.
 
 ## 1.2.3+7 — local build, 2026-12-18
 

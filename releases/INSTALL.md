@@ -53,6 +53,14 @@ You cannot start a plain terminal. For remote sessions, approve the folder on th
 
 If DERMINAL shows "Signed out of Claude", run `claude` at the PowerShell prompt. Enter `/login` in Claude.
 
+## Rename a session
+
+Choose "Rename" in the session's menu, type a name and pick where it applies.
+
+- "Only in DERMINAL" keeps the name until you change it. Claude keeps its own name for the conversation.
+- "Temporary" shows the name until the session ends or the host restarts. Then the saved name returns. To bring it back sooner, choose "Use saved name".
+- "Everywhere" also renames the conversation in Claude. You see this option only if the session has a Claude conversation. If Claude already has the conversation open, it might show the old name until you resume it.
+
 ## Settings
 
 - Each device keeps its own terminal text size, even with "Sync theme across devices" on. When you leave the theme or terminal keyboard editor, DERMINAL asks before discarding unsaved edits.
