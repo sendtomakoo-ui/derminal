@@ -68,6 +68,8 @@ class _TerminalPaneState extends State<TerminalPane> {
   );
   final _query = TextEditingController();
   final _searchFocus = FocusNode(debugLabel: 'Terminal search');
+  // The phone key deck can reparent the viewport mid-composition.
+  final _viewport = GlobalKey();
   final _view = GlobalKey<TerminalViewState>();
   final _ime = GlobalKey<CustomTextEditState>();
   final _pointers = <int, Offset>{};
@@ -1443,6 +1445,7 @@ class _TerminalPaneState extends State<TerminalPane> {
       },
     );
     terminal = Stack(
+      key: _viewport,
       fit: StackFit.expand,
       children: [
         terminal,
