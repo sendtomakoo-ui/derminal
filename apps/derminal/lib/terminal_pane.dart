@@ -1374,9 +1374,9 @@ class _TerminalPaneState extends State<TerminalPane> {
     final overlays = ValueListenableBuilder<bool>(
       valueListenable: _cursorLow,
       builder: (context, cursorLow, _) {
-        final alignment = cursorLow
-            ? Alignment.topCenter
-            : Alignment.bottomCenter;
+        // The first history row has no scroll room above it for the search bar.
+        final top = cursorLow && _highlight?.range?.begin.y != 0;
+        final alignment = top ? Alignment.topCenter : Alignment.bottomCenter;
         return Align(
           alignment: alignment,
           child: FractionallySizedBox(
@@ -1390,12 +1390,12 @@ class _TerminalPaneState extends State<TerminalPane> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _PaneOverlay(
-                      top: cursorLow,
+                      top: top,
                       instant: widget.instantSearch,
                       child: widget.search ? _searchBar() : null,
                     ),
                     _PaneOverlay(
-                      top: cursorLow,
+                      top: top,
                       child: rejected != null || unconfirmed > 0
                           ? Material(
                               color: c.deck,
@@ -1426,7 +1426,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                     ),
                     if (widget.mobile)
                       PhoneBar(
-                        fromTop: cursorLow,
+                        fromTop: top,
                         child:
                             active &&
                                 current == SessionStatus.approval &&
