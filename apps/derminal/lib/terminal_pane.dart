@@ -1066,11 +1066,9 @@ class _TerminalPaneState extends State<TerminalPane> {
       return 'Could not send. Check the connection and try again.';
     }
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => Padding(
+    await showComposeSheet(
+      context,
+      (sheet) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(18),
@@ -1086,7 +1084,10 @@ class _TerminalPaneState extends State<TerminalPane> {
                 const SizedBox(height: 12),
                 TextFormField(
                   initialValue: text,
-                  onChanged: (value) => text = value,
+                  onChanged: (value) {
+                    text = value;
+                    if (mounted && handle == target) _failedDraft = value;
+                  },
                   keyboardType: TextInputType.multiline,
                   autofocus: true,
                   minLines: 2,

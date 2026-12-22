@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
@@ -7,6 +8,54 @@ import 'motion.dart';
 import 'terminal_keyboard_settings.dart';
 import 'terminal_keys.dart';
 import 'theme.dart';
+
+/// Keep Material's drag gestures, dismissal checks, focus and barrier. Only
+/// a partial drag release changes how the route reaches its endpoint.
+Future<void> showComposeSheet(
+  BuildContext context,
+  WidgetBuilder builder,
+) async {
+  final navigator = Navigator.of(context);
+  final instant = Motion.fromKeyboard || Motion.reduced(context);
+  final controller = instant ? null : _ComposeController(navigator);
+  final route = ModalBottomSheetRoute<void>(
+    isScrollControlled: true,
+    useSafeArea: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    capturedThemes: InheritedTheme.capture(
+      from: context,
+      to: navigator.context,
+    ),
+    transitionAnimationController: controller,
+    sheetAnimationStyle: instant
+        ? AnimationStyle.noAnimation
+        : Motion.sheetStyle,
+    builder: builder,
+  );
+  await navigator.push(route);
+  // The pop result arrives before the route has finished reversing.
+  await route.completed;
+  controller?.dispose();
+}
+
+class _ComposeController extends AnimationController {
+  _ComposeController(TickerProvider vsync)
+    : super(vsync: vsync, duration: Motion.page);
+
+  @override
+  TickerFuture forward({double? from}) => from == null && value > 0 && value < 1
+      ? animateWith(
+          SpringSimulation(Motion.sheetSpring, value, 1, 0, snapToEnd: true),
+        )
+      : super.forward(from: from);
+
+  @override
+  TickerFuture reverse({double? from}) => from == null && value > 0 && value < 1
+      ? animateBackWith(
+          SpringSimulation(Motion.sheetSpring, value, 0, 0, snapToEnd: true),
+        )
+      : super.reverse(from: from);
+}
 
 /// Both bars occupy the overlay, never the terminal's layout.
 class PhoneBar extends StatelessWidget {
