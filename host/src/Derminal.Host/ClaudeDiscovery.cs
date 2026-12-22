@@ -97,11 +97,27 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
         try
         {
+            // Without a final newline, Claude is either still writing a row or was cut off. Only a cut-off row stops growing.
             bool complete;
-            using (var saved = JsonLines.Open(path))
+            long length = -1;
+            for (int attempt = 0; ; attempt++)
             {
-                saved.Position = Math.Max(0, saved.Length - 1);
+                using var saved = JsonLines.Open(path);
+                long previous = length;
+                length = saved.Length;
+                saved.Position = Math.Max(0, length - 1);
                 complete = saved.ReadByte() is -1 or '\n';
+                if (complete || length == previous)
+                {
+                    break;
+                }
+
+                if (attempt == 5)
+                {
+                    return false;
+                }
+
+                Thread.Sleep(100);
             }
 
             string row = JsonSerializer.Serialize(new { type = "custom-title", customTitle = title, sessionId = id }, RowOptions);
@@ -160,7 +176,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
     {
         string? cwd = null;
         string? prompt = null;
-        string? title;
+        (string? Title, bool Chosen) name;
         try
         {
             using var stream = JsonLines.Open(path);
@@ -184,7 +200,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
                 return cwd is null || prompt is null;
             }, includeFinalLine: true);
-            title = Title(stream);
+            name = Title(stream);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -192,11 +208,11 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
         }
 
         return cwd is { Length: > 0 } && prompt is { Length: > 0 } && Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out Guid id)
-            ? new(id, cwd, prompt, modified, Limit(title, 256)) : null;
+            ? new(id, cwd, prompt, modified, Limit(name.Title, 256), name.Chosen) : null;
     }
 
     // The newest name wins, and one the user chose wins over one Claude suggested.
-    private static string? Title(FileStream stream)
+    private static (string? Title, bool Chosen) Title(FileStream stream)
     {
         byte[] tail = new byte[64 * 1024];
         stream.Position = Math.Max(0, stream.Length - tail.Length);
@@ -230,7 +246,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
             }
         }
 
-        return !string.IsNullOrWhiteSpace(custom) ? custom : string.IsNullOrWhiteSpace(suggested) ? null : suggested;
+        return !string.IsNullOrWhiteSpace(custom) ? (custom, true) : (string.IsNullOrWhiteSpace(suggested) ? null : suggested, false);
     }
 
     internal LiveSession? ReadRegistration(int pid, DateTimeOffset processStart)
@@ -289,4 +305,5 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 }
 
 internal sealed record LiveSession(int Pid, Guid SessionId, string Cwd, string? Name, string? Status, DateTimeOffset? UpdatedAt, string? Kind);
-internal sealed record ResumableSession(Guid ClaudeSessionId, string Cwd, string Prompt, DateTimeOffset Mtime, string? Title = null);
+internal sealed record ResumableSession(Guid ClaudeSessionId, string Cwd, string Prompt, DateTimeOffset Mtime, string? Title = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] bool Chosen = false);

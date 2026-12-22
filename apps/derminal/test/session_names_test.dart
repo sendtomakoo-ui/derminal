@@ -58,6 +58,15 @@ void main() {
     });
   }
 
+  testWidgets('a name too long for the host says why Save is off', (
+    tester,
+  ) async {
+    await open(tester, item(first));
+    await tester.enterText(find.byType(TextField), '🚀' * 129);
+    await tester.pump();
+    expect(find.text('Use a shorter name'), findsOneWidget);
+  });
+
   testWidgets('a temporary name shows the saved one and can be cleared', (
     tester,
   ) async {

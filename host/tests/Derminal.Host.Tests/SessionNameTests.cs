@@ -62,6 +62,31 @@ public sealed class ConversationNameTests : IDisposable
     }
 
     [Fact]
+    public async Task RenameWaitsForARowClaudeIsStillWriting()
+    {
+        const string row = """{"type":"assistant","text":"one row in many writes"}""";
+        Write(Prompt);
+        using var claude = new FileInfo(_file).Create(FileMode.Open, FileSystemRights.AppendData, FileShare.ReadWrite | FileShare.Delete, 1,
+            FileOptions.None, null);
+        claude.Write(Encoding.UTF8.GetBytes(row[..1]));
+        var rename = Task.Run(() => _discovery.Rename(_id, "Named"));
+        foreach (char next in row[1..15])
+        {
+            await Task.Delay(10);
+            claude.Write([(byte)next]);
+        }
+
+        claude.Write(Encoding.UTF8.GetBytes(row[15..] + "\n"));
+        Assert.True(await rename);
+        using (var reader = new StreamReader(JsonLines.Open(_file)))
+        {
+            Assert.Equal([Prompt, row], (await reader.ReadToEndAsync()).Split('\n').Take(2));
+        }
+
+        Assert.Equal("Named", _discovery.Find(_id)?.Title);
+    }
+
+    [Fact]
     public async Task RenameNeverOverwritesRowsClaudeIsWriting()
     {
         const int count = 100;
@@ -148,6 +173,24 @@ public sealed class ConversationNameTests : IDisposable
 
 public sealed partial class WssIntegrationTests
 {
+    [Theory]
+    [InlineData(null, "Named in Claude")]
+    [InlineData("Chosen", "Chosen")]
+    public async Task ResumePrefersAChosenNameOverTheFolderName(string? title, string expected)
+    {
+        var claudeSessionId = Guid.NewGuid();
+        await using var host = await TestHost.StartAsync(CmdReader, store => store.Save(new SessionItem(Guid.NewGuid(), claudeSessionId,
+            title ?? "fixture", @"C:\fixture", "", false, "managed", "completed", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
+            null, null, null, null, 120, 30, 0)));
+        string cwd = host.DirectoryPath;
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(cwd, "projects", "test")).FullName, $"{claudeSessionId:D}.jsonl"),
+            JsonSerializer.Serialize(new { type = "user", cwd, message = new { content = "prompt" } }) + "\n" +
+            """{"type":"custom-title","customTitle":"Named in Claude"}""" + "\n");
+        using var desktop = await host.DesktopAsync();
+        await desktop.SendAsync(new { t = "resume", id = "resume", cwd, claudeSessionId });
+        Assert.Equal(expected, (await desktop.ExpectAsync("session_update")).Field("item").Text("title"));
+    }
+
     [Fact]
     public async Task SessionNamesApplyOnlyWhereTheUserAsked()
     {
@@ -207,6 +250,20 @@ public sealed partial class WssIntegrationTests
         Assert.False(File.Exists(file));
         Assert.Equal("Shared", Assert.Single(host.Sessions.List()).Title);
 
+        // The name belongs to the conversation, even after Claude writes a lot more and the card is closed.
+        File.WriteAllText(file, original + new string(' ', 100_000) + "\n");
+        Assert.Null(new ClaudeDiscovery(cwd).Find(claudeSessionId)?.Title);
+        await desktop.SendAsync(new { t = "close", sid, force = true });
+        await desktop.ExpectAsync("session_removed");
+        Assert.Equal("Shared", Assert.Single(host.Sessions.Discover().Resumable).Title);
+        sid = await ResumeAsync("Shared");
+        await AssertNamedAsync("derminal", "Only here", "Only here");
+        await desktop.SendAsync(new { t = "close", sid, force = true });
+        await desktop.ExpectAsync("session_removed");
+        Assert.Equal("Only here", Assert.Single(host.Sessions.Discover().Resumable).Title);
+        sid = await ResumeAsync("Only here");
+        await AssertNamedAsync("claude", "Shared", "Shared");
+
         // A temporary name ends with the session.
         await AssertNamedAsync("temporary", "Quick", "Quick", saved: "Shared");
         await host.Sessions.StopAsync();
@@ -215,6 +272,18 @@ public sealed partial class WssIntegrationTests
         Assert.Null(item.Text("savedTitle"));
         await desktop.SendAsync(new { t = "rename", sid, scope = "temporary", value = "Late" });
         Assert.Equal("not_running", (await desktop.ExpectAsync("error")).Text("reason"));
+
+        // A name typed in Claude after "Everywhere" is newer than the one DERMINAL kept.
+        File.AppendAllText(file, """{"type":"custom-title","customTitle":"Later"}""" + "\n");
+        Assert.Equal("Later", Assert.Single(host.Sessions.Discover().Resumable).Title);
+
+        async Task<Guid> ResumeAsync(string title)
+        {
+            await desktop.SendAsync(new { t = "resume", id = "again", cwd, claudeSessionId });
+            var resumed = (await desktop.ExpectAsync("session_update")).Field("item");
+            Assert.Equal(title, resumed.Text("title"));
+            return resumed.Field("sid").GetGuid();
+        }
 
         string Stored()
         {

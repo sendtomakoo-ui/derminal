@@ -8,6 +8,8 @@ namespace Derminal.Host;
 internal sealed class SessionManager
 {
     private readonly object _gate = new();
+    // Held around _gate, never inside it, so two renames cannot leave Claude and DERMINAL with different names.
+    private readonly object _claudeRename = new();
     private readonly Dictionary<Guid, SessionItem> _items;
     private readonly Dictionary<Guid, Terminal> _terminals = [];
     private readonly HostStore _store;
@@ -92,8 +94,14 @@ internal sealed class SessionManager
         }
 
         // Check job membership now, even if discovery races the monitor's first poll or a relaunch.
-        return _discovery.Discover(managed, process => shells.Any(shell => shell.Contains(process)));
+        var (live, resumable) = _discovery.Discover(managed, process => shells.Any(shell => shell.Contains(process)));
+        var names = _store.Names();
+        return (live, resumable.Select(item => Named(item, names)).ToArray());
     }
+
+    // A DERMINAL-only name always wins. A name shared with Claude only fills in once Claude's own is out of reach.
+    private static ResumableSession Named(ResumableSession item, Dictionary<Guid, (string Title, bool Local)> names) =>
+        names.TryGetValue(item.ClaudeSessionId, out var name) && (name.Local || !item.Chosen) ? item with { Title = name.Title } : item;
 
     public bool TryGetRing(Guid sid, out ByteRing? ring)
     {
@@ -195,7 +203,15 @@ internal sealed class SessionManager
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
             string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
-            title ??= previous?.Title ?? (resume is Guid saved ? _discovery.Find(saved)?.Title : null);
+            if (title is null && resume is Guid saved)
+            {
+                // A folder name was never chosen, so the conversation's own name beats it.
+                var names = _store.Names();
+                title = (names.TryGetValue(saved, out var name) && name.Local ? name.Title : null) ??
+                    (previous is null || previous.Title == Path.GetFileName(previous.Cwd) ? null : previous.Title) ??
+                    (_discovery.Find(saved) is { } found ? Named(found, names).Title : null);
+            }
+
             var item = new SessionItem(sid, claudeId, title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
                 directory, group ?? previous?.Group ?? string.Empty, previous?.Pinned ?? false, kind,
                 powerShell ? "running" : "starting", now, now, null, null, null, client.DeviceId, previous?.Cols ?? 120, previous?.Rows ?? 30, 0);
@@ -542,18 +558,22 @@ internal sealed class SessionManager
             }
         }
 
-        // Keep the file work outside the lock. Change nothing here if Claude's file could not be named.
-        if (!_discovery.Rename(conversation, name))
+        // Keep the file work outside the main lock. Change nothing here if Claude's file could not be named.
+        lock (_claudeRename)
         {
-            return "claude_name_unavailable";
-        }
-
-        lock (_gate)
-        {
-            // The session can close while the file is written.
-            if (_items.TryGetValue(sid, out var item))
+            if (!_discovery.Rename(conversation, name))
             {
-                SaveTitle(item with { Title = name });
+                return "claude_name_unavailable";
+            }
+
+            lock (_gate)
+            {
+                // The session can close, resume or move to another conversation while the file is written.
+                _store.SaveName(conversation, name, local: false);
+                foreach (var item in _items.Values.Where(item => item.ClaudeSessionId == conversation).ToArray())
+                {
+                    SaveTitle(item with { Title = name }, local: false);
+                }
             }
         }
 
@@ -772,11 +792,16 @@ internal sealed class SessionManager
     }
 
     // A saved name replaces a temporary one. Otherwise the rename would seem to do nothing.
-    private void SaveTitle(SessionItem item)
+    private void SaveTitle(SessionItem item, bool local = true)
     {
         if (_terminals.TryGetValue(item.Sid, out var terminal))
         {
             terminal.TemporaryTitle = null;
+        }
+
+        if (item.ClaudeSessionId is Guid conversation)
+        {
+            _store.SaveName(conversation, item.Title, local);
         }
 
         Save(item);

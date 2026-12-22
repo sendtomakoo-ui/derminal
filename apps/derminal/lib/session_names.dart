@@ -84,6 +84,7 @@ class _RenameDialogState extends State<_RenameDialog> {
                 labelText: 'Session name',
                 helperText: saved == null ? null : 'Saved name: $saved',
                 helperMaxLines: 2,
+                errorText: _name.length > _limit ? 'Use a shorter name' : null,
               ),
             ),
             RadioGroup<_Scope>(

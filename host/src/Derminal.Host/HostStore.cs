@@ -35,6 +35,7 @@ internal sealed class HostStore : IDisposable
                     device_id TEXT, sid TEXT, ip TEXT);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS theme (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS names (claude_session_id TEXT PRIMARY KEY, title TEXT NOT NULL, local INTEGER NOT NULL);
                 """);
             MigrateSessions();
             // Trim legacy logs once. This store is the only writer; subsequent inserts evict by primary key.
@@ -113,6 +114,28 @@ internal sealed class HostStore : IDisposable
         ("$metadata", JsonSerializer.Serialize(item with { Controller = null, ControllerConnectionId = null, ControllerName = null, Offset = 0 }, WireJson.Options)));
 
     public void Remove(Guid sid) => Execute("DELETE FROM sessions WHERE sid=$sid", ("$sid", sid));
+
+    // Names the user chose, kept by conversation so they outlast the session card.
+    public Dictionary<Guid, (string Title, bool Local)> Names()
+    {
+        lock (_gate)
+        {
+            using var query = Command("SELECT claude_session_id, title, local FROM names");
+            using var rows = query.ExecuteReader();
+            var names = new Dictionary<Guid, (string, bool)>();
+            while (rows.Read())
+            {
+                names[rows.GetGuid(0)] = (rows.GetString(1), rows.GetBoolean(2));
+            }
+
+            return names;
+        }
+    }
+
+    public void SaveName(Guid conversation, string title, bool local) => Execute("""
+        INSERT INTO names(claude_session_id, title, local) VALUES($id, $title, $local)
+        ON CONFLICT(claude_session_id) DO UPDATE SET title=excluded.title, local=excluded.local
+        """, ("$id", conversation), ("$title", title), ("$local", local));
 
     public HostSettings Settings()
     {
