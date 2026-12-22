@@ -26,7 +26,10 @@ class DesktopWorkspace extends StatefulWidget {
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
 }
 
-class _DesktopWorkspaceState extends State<DesktopWorkspace> {
+const _tabEntryOffset = 8.0;
+
+class _DesktopWorkspaceState extends State<DesktopWorkspace>
+    with TickerProviderStateMixin {
   wm.Window? _window;
   wm.ListenerId? _listener;
   tray.TrayIcon? _trayIcon;
@@ -61,6 +64,26 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   final _filter = TextEditingController();
   final _paneKeys = <String, GlobalKey>{};
   final _tabKeys = <String, GlobalKey>{};
+  final _rowKeys = <String, GlobalKey>{};
+  late final _glide = AnimationController(
+    vsync: this,
+    duration: Motion.tab,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  late final _change = AnimationController(
+    vsync: this,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  Offset _origin = Offset.zero;
+  late bool _reduced;
+  late String? _active;
+  late List<String> _order;
+  String? _entering;
+  bool _keyboardCreate = false;
+  final _keyboardCloses = <String>{};
+  final _shifts = <String, double>{};
   final _strip = ScrollController();
   final _guide = ValueNotifier<double?>(null);
   (String?, int, bool, bool, double)? _tabTarget;
@@ -73,12 +96,16 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     FocusManager.instance.addListener(_trackPane);
     if (widget.manageWindow) _attachWindow();
     app.addListener(_updateStopItem);
+    _active = app.selected;
+    _order = app.tabs.toList();
+    app.addListener(_tabsChanged);
     _updateStopItem();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reduced = Motion.reduced(context);
     _window?.backgroundColor = DerminalTheme.of(context).ink.toNative();
   }
 
@@ -87,10 +114,15 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_updateStopItem);
+      oldWidget.app.removeListener(_tabsChanged);
+      _active = app.selected;
+      _order = app.tabs.toList();
+      app.addListener(_tabsChanged);
       app.addListener(_updateStopItem);
       _updateStopItem();
     }
     _paneKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
+    _rowKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
     _tabKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
     if (_full && app.current == null) {
       _full = false;
@@ -284,7 +316,83 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   void _closeCurrent() {
     if (_focusedSession case final Session session) {
-      unawaited(closeSession(context, app, session));
+      _closeTab(session);
+    }
+  }
+
+  void _newTab() {
+    _keyboardCreate = _keyboardAction;
+    unawaited(newSession(context, app));
+  }
+
+  void _closeTab(Session session) {
+    if (_keyboardAction) {
+      _keyboardCloses.add(session.sid);
+    } else {
+      _keyboardCloses.remove(session.sid);
+    }
+    unawaited(closeSession(context, app, session));
+  }
+
+  // Track actual laid-out items, not estimated widths or scroll offsets. Both
+  // signals travel relative to their destination, so scrolling carries them.
+  void _tabsChanged() {
+    final next = app.selected;
+    if (next != _active) {
+      double delta(Map<String, GlobalKey> keys, bool horizontal) {
+        final from =
+            keys[_active]?.currentContext?.findRenderObject() as RenderBox?;
+        final to = keys[next]?.currentContext?.findRenderObject() as RenderBox?;
+        if (from == null || to == null || !from.hasSize || !to.hasSize)
+          return 0;
+        final gap =
+            from.localToGlobal(Offset.zero) - to.localToGlobal(Offset.zero);
+        final offset =
+            gap + _origin * (1 - Motion.inOut.transform(_glide.value));
+        return horizontal ? offset.dx : offset.dy;
+      }
+
+      _origin = _pointerUp && !_reduced
+          ? Offset(delta(_tabKeys, true), delta(_rowKeys, false))
+          : Offset.zero;
+      if (_origin == Offset.zero) {
+        _glide.value = 1;
+      } else {
+        _glide.forward(from: 0);
+      }
+      _active = next;
+    }
+    if (_order.length == app.tabs.length) return;
+    final adding = _order.length < app.tabs.length;
+    _entering = null;
+    if (adding) {
+      if (!_keyboardCreate && !_keyboardAction) _entering = next;
+      _keyboardCreate = false;
+      _shifts.clear();
+    } else {
+      final remaining = 1 - Motion.inOut.transform(_change.value);
+      double gap = 0;
+      for (final id in _order) {
+        if (!app.sessions.containsKey(id)) {
+          final width = _tabKeys[id]?.currentContext?.size?.width;
+          if (!_keyboardCloses.remove(id) && !_reduced) gap += width ?? 0;
+          _shifts.remove(id);
+        } else {
+          final shift = gap + (_shifts[id] ?? 0) * remaining;
+          if (shift > 0) {
+            _shifts[id] = shift;
+          } else {
+            _shifts.remove(id);
+          }
+        }
+      }
+    }
+    _order = app.tabs.toList();
+    if (_entering != null || _shifts.isNotEmpty) {
+      _change.duration = adding ? Motion.fade : Motion.tab;
+      _change.forward(from: 0);
+    } else {
+      _change.value = 1;
     }
   }
 
@@ -304,7 +412,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     } else if (key == LogicalKeyboardKey.tab) {
       _cycle(modifiers.isShiftPressed);
     } else if (key == LogicalKeyboardKey.keyT) {
-      unawaited(newSession(context, app));
+      _newTab();
     } else if (key == LogicalKeyboardKey.keyW) {
       _closeCurrent();
     } else if (key == LogicalKeyboardKey.keyK) {
@@ -352,13 +460,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   Future<void> _palette() async {
     final commands = <(String, String?, IconData, VoidCallback)>[
-      if (app.canWrite)
-        (
-          'New session',
-          'Ctrl+T',
-          Icons.add,
-          () => unawaited(newSession(context, app)),
-        ),
+      if (app.canWrite) ('New session', 'Ctrl+T', Icons.add, _newTab),
       if (app.canWrite && app.hostSupports('powershell_claude'))
         (
           'PowerShell + Claude',
@@ -520,10 +622,26 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   Widget _marked(String name, Session session, bool selected, Widget child) {
     final c = DerminalTheme.of(context);
+    final row = name == 'row';
+    final tab = name == 'tab';
+    final line = ColoredBox(
+      key: ValueKey('$name-signal'),
+      color: app.shownStatus(session) == SessionStatus.approval
+          ? c.caution
+          : c.signal,
+    );
     return Stack(
+      key: row ? _rowKeys.putIfAbsent(session.sid, GlobalKey.new) : null,
       clipBehavior: Clip.none,
       children: [
-        child,
+        // Leave the track clear of the neighboring items' Material backgrounds.
+        if (row || tab)
+          Padding(
+            padding: EdgeInsets.only(left: row ? 2 : 0, bottom: tab ? 2 : 0),
+            child: child,
+          )
+        else
+          child,
         if (selected)
           Positioned(
             top: name == 'tab' ? null : 0,
@@ -533,12 +651,22 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             height: name == 'row' ? null : 2,
             width: name == 'row' ? 2 : null,
             child: IgnorePointer(
-              child: ColoredBox(
-                key: ValueKey('$name-signal'),
-                color: app.shownStatus(session) == SessionStatus.approval
-                    ? c.caution
-                    : c.signal,
-              ),
+              child: !row && !tab
+                  ? line
+                  : AnimatedBuilder(
+                      animation: _glide,
+                      child: line,
+                      builder: (_, child) => Transform.translate(
+                        offset:
+                            (row
+                                ? Offset(0, _origin.dy)
+                                : Offset(_origin.dx, 0)) *
+                            (_reduced
+                                ? 0
+                                : 1 - Motion.inOut.transform(_glide.value)),
+                        child: child,
+                      ),
+                    ),
             ),
           ),
       ],
@@ -570,7 +698,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                 ToolButton(
                   'New session (Ctrl+T)',
                   Icons.add,
-                  app.canWrite ? () => newSession(context, app) : null,
+                  app.canWrite ? _newTab : null,
                   dense: true,
                 ),
               ],
@@ -653,7 +781,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                 scrollDirection: Axis.horizontal,
                 buildDefaultDragHandles: false,
                 itemCount: app.tabs.length,
-                onReorderItem: app.reorder,
+                onReorderItem: (from, to) {
+                  app.reorder(from, to);
+                  _order = app.tabs.toList();
+                },
                 itemBuilder: (context, index) {
                   final sid = app.tabs[index];
                   final session = app.sessions[sid];
@@ -661,8 +792,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                     return SizedBox.shrink(key: ValueKey(sid));
                   }
                   final active = app.selected == sid;
-                  return Padding(
-                    key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
+                  final tab = Padding(
                     padding: pills ? const EdgeInsets.all(3) : EdgeInsets.zero,
                     child: _marked(
                       'tab',
@@ -733,15 +863,50 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                             ToolButton(
                               'Close ${session.title}',
                               Icons.close,
-                              app.canWrite
-                                  ? () => closeSession(context, app, session)
-                                  : null,
+                              app.canWrite ? () => _closeTab(session) : null,
                               dense: true,
                             ),
                           ],
                         ),
                       ),
                     ),
+                  );
+                  final entering = sid == _entering;
+                  final shift = _shifts[sid] ?? 0;
+                  return KeyedSubtree(
+                    key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
+                    child: !entering && shift == 0
+                        ? tab
+                        : AnimatedBuilder(
+                            animation: _change,
+                            child: entering
+                                ? FadeTransition(
+                                    opacity: _change.drive(
+                                      CurveTween(curve: Curves.ease),
+                                    ),
+                                    child: tab,
+                                  )
+                                : tab,
+                            builder: (_, child) => Transform.translate(
+                              offset: Offset(
+                                _reduced
+                                    ? 0
+                                    : entering
+                                    ? _tabEntryOffset *
+                                          (1 -
+                                              Motion.out.transform(
+                                                _change.value,
+                                              ))
+                                    : shift *
+                                          (1 -
+                                              Motion.inOut.transform(
+                                                _change.value,
+                                              )),
+                                0,
+                              ),
+                              child: child,
+                            ),
+                          ),
                   );
                 },
               ),
@@ -789,7 +954,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ToolButton(
               'New session',
               Icons.add,
-              app.canWrite ? () => newSession(context, app) : null,
+              app.canWrite ? _newTab : null,
               dense: true,
             ),
             const SizedBox(width: 4),
@@ -864,7 +1029,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             : app.statusDetail ?? 'The host runs your sessions on this PC.',
         action: app.online
             ? FilledButton.icon(
-                onPressed: () => newSession(context, app),
+                onPressed: _newTab,
                 icon: const Icon(Icons.add),
                 label: const Text('New session'),
               )
@@ -1188,6 +1353,9 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   void dispose() {
     if (_listener case final wm.ListenerId id) _window?.removeListener(id);
     app.removeListener(_updateStopItem);
+    app.removeListener(_tabsChanged);
+    _glide.dispose();
+    _change.dispose();
     _trayIcon?.dispose();
     _trayMenu?.dispose();
     _trayImage?.dispose();

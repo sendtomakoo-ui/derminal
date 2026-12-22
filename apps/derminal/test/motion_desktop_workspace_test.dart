@@ -1,5 +1,7 @@
 import 'package:derminal/desktop.dart';
 import 'package:derminal/motion.dart';
+import 'package:derminal/protocol.dart';
+import 'package:derminal/session_tools.dart';
 import 'package:derminal/terminal_pane.dart';
 import 'package:derminal/theme.dart';
 import 'package:flutter/services.dart';
@@ -59,6 +61,107 @@ Finder _line(String name) => find.byKey(ValueKey('$name-signal'));
 
 void main() {
   final panes = find.byType(TerminalPane);
+  Finder tab(String title) => find.descendant(
+    of: find.byType(ReorderableListView),
+    matching: find.text(title),
+  );
+  Finder row(String title) =>
+      find.descendant(of: find.byType(SessionList), matching: find.text(title));
+  double left(WidgetTester tester, Finder finder) =>
+      tester.getTopLeft(finder).dx;
+  double opacity(WidgetTester tester, Finder child) => tester
+      .widgetList<FadeTransition>(
+        find.ancestor(of: child, matching: find.byType(FadeTransition)),
+      )
+      .fold(1.0, (a, f) => a * f.opacity.value);
+
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'new tab fades, rows and neighbors follow clicks, reduced=$reduced',
+      (tester) async {
+        final host = await _start(
+          tester,
+          motion: reduced ? MotionPreference.reduced : MotionPreference.full,
+        );
+        final line = _line('row');
+        final start = tester.getCenter(line).dy;
+        await tester.tap(row('Second'));
+        await tester.pump();
+        final x = left(tester, tab('Second'));
+        await tester.pump(Motion.fade ~/ 2);
+        expect(opacity(tester, tab('Second')), inExclusiveRange(0, 1));
+        await tester.pump(Motion.tab ~/ 4);
+        final middle = tester.getCenter(line).dy;
+        await tester.pump(Motion.tab);
+        final end = tester.getCenter(line).dy;
+        expect(middle, reduced ? equals(end) : inExclusiveRange(start, end));
+        final previous = left(tester, tab('Second'));
+        expect(x - previous, reduced ? 0 : 8);
+        host.emit('session_removed', {'sid': first});
+        await tester.pump();
+        await tester.pump(Motion.tab ~/ 2);
+        final moving = left(tester, tab('Second'));
+        await tester.pump(Motion.tab);
+        final finalX = left(tester, tab('Second'));
+        expect(
+          moving,
+          reduced ? equals(finalX) : inExclusiveRange(finalX, previous),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.binding.transientCallbackCount, 0);
+      },
+    );
+  }
+  testWidgets(
+    'tab glide retargets, shortcuts jump, lazy scrolling and reorder keep alignment',
+    (tester) async {
+      final host = await _start(tester);
+      final app = host.app;
+      app.select(second);
+      app.select(first);
+      await tester.pumpAndSettle();
+      final line = _line('tab');
+      final x = left(tester, line);
+      await tester.tap(tab('Second'));
+      await tester.pump();
+      await tester.pump(Motion.tab ~/ 2);
+      final mid = left(tester, line);
+      expect(mid, inExclusiveRange(x, left(tester, tab('Second')) - 26));
+      await tester.tap(tab('First'));
+      await tester.pump();
+      expect(left(tester, line), closeTo(mid, .1));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(app.selected, second);
+      final inset = left(tester, tab('Second')) - left(tester, line);
+      expect(inset, closeTo(26, .1));
+      for (var i = 0; i < 18; i++) {
+        final id = newId();
+        host.emit('session_update', {
+          'item': item(id, {'title': 'Long tab $i'}),
+        });
+        await tester.pump();
+        app.select(id);
+      }
+      await tester.pumpAndSettle();
+      app.select(app.tabs[11]);
+      await tester.pumpAndSettle();
+      void aligned() => expect(
+        left(tester, tab(app.current!.title)) - left(tester, line),
+        closeTo(inset, .1),
+      );
+      aligned();
+      await tester.drag(find.byType(ReorderableListView), const Offset(-55, 0));
+      await tester.pumpAndSettle();
+      aligned();
+      app.reorder(11, 9);
+      await tester.pumpAndSettle();
+      aligned();
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
   testWidgets(
     'panel intent survives key release; typing does not swallow clicks',
     (tester) async {
