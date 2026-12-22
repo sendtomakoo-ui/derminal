@@ -17,7 +17,7 @@ See [Copy and paste in a terminal](INSTALL.md#copy-and-paste-in-a-terminal) for 
 2. Android shows a silent, ongoing notification. It shows no terminal text. It does not confirm that the phone can reach the computer. For approval and input alerts, turn on "Session notifications" separately. DERMINAL has no push server.
 3. To stop the service, turn off "Stay connected" in DERMINAL settings. You can do this offline. Removing DERMINAL from recent apps stops the service but keeps your preference. To restart the service, reopen and unlock DERMINAL, then reconnect.
 
-The app can retry a lost connection while the service runs. "Biometric lock" hides the workspace and blocks terminal input. It leaves the connection open. DERMINAL turns off "Stay connected" if you forget the host, the host revokes access or the connection is blocked.
+The app can retry a lost connection while the service runs. "App lock" hides the workspace and blocks terminal input. It leaves the connection open. DERMINAL turns off "Stay connected" if you forget the host, the host revokes access or the connection is blocked.
 
 ## Troubleshooting
 

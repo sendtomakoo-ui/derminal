@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.0+8 — local build, 2026-12-22
+
+- [PowerShell + Claude](INSTALL.md#new-sessions) now shows when Claude is working, waiting or asking for approval. It tracks the conversation, folder, model and token use. After Claude exits, choose "Resume conversation" on that session to reopen it in a new PowerShell terminal.
+- Search finds text across wrapped lines and updates as output arrives. It keeps your selected match and scroll position while the match is still available.
+- On Windows, press Ctrl+K, use the arrow keys to choose a command and press Enter. "Save output to file…" now includes the main screen and, if active, the alternate screen.
+- On Android, [App lock](INSTALL.md#android) accepts your screen lock or biometrics and asks Android to block screenshots. You can filter disconnected sessions separately from exited ones.
+- Each device keeps its own terminal text size even when you sync themes. DERMINAL asks before discarding unsaved theme or keyboard changes and before closing any live session.
+- Pairing requests show the phone's IP address. Session details name the phone in control. On Windows, choose "Load older events" to see more of the audit log.
+<!-- MOTION -->
+
+### Fixes
+
+- Switching tabs or split panes keeps your place in the output. Windows brings the selected tab into view and selects a neighbor when you close it.
+- Mouse clicks reach the right row in full-screen programs. Ctrl+A reaches the terminal. Shift+Enter and Alt+Enter send a new line. Windows no longer sends typed text twice when it also receives a hardware key event.
+- On Android, "Compose text" keeps your draft if it cannot send it. Different error messages now appear in turn instead of replacing each other.
+- Windows recovers from stale host connection details. The host checks Claude sign-in only while a client is connected.
+- A slow terminal no longer forces every other terminal to replay its output. Replay avoids starting in the middle of a UTF-8 character.
+- The host checks remote folders before opening them. Timed-out connections no longer count as failed sign-ins. Failed sign-ins and denied pairings can occupy at most 1,000 of the 10,000 audit entries.
+- The Windows uninstaller warns before stopping a running host in interactive mode. It removes the host's startup entry even if you enabled it in Settings.
+
+[Protocol v1](../docs/PROTOCOL.md#capabilities-and-initial-state) adds `powershell_resume` and `audit_paging`, plus optional `controllerName` in session details and `ip` in pairing requests.
+
 ## 1.2.3+7 — local build, 2026-12-18
 
 - The mouse wheel and middle-button autoscroll now work in full-screen apps like Claude Code. DERMINAL scrolls local history when available or forwards the scroll to the app.

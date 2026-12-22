@@ -4,7 +4,9 @@ Build on Windows x64 with the .NET 10 SDK, Visual Studio desktop C++ tools and A
 
 **Before building an update:** back up the original external keystore and `key.properties` together in encrypted offline storage. If either is missing, restore it before continuing. Do not generate a new key for an update. See [Android signing](../packaging/android/SIGNING.md) and the [expected public certificate](../docs/STATUS.md#android-signing-continuity). Never include signing files in the repository or a package.
 
-The release script reads `1.2.1+5` from [pubspec.yaml](../apps/derminal/pubspec.yaml). The Windows version is `1.2.1`; the Android build number is `5`. The script rejects a mismatched [host version](../host/Directory.Build.props) or `-AppVersion` argument. Omit that argument.
+The release script reads `1.3.0+8` from [pubspec.yaml](../apps/derminal/pubspec.yaml). The Windows installer and host use `1.3.0`. The Android version code is `8`. The script rejects a mismatched [host version](../host/Directory.Build.props) or `-AppVersion` argument. Omit that argument.
+
+Keep the [local copy of xterm 4.0.0](../apps/derminal/third_party/xterm/README.md) in the checkout. Flutter uses it instead of the package from pub.dev.
 
 From `Z:\DERMINAL` in PowerShell:
 
