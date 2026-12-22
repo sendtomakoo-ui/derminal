@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'motion.dart';
 import 'terminal_keys.dart';
 import 'unsaved_changes.dart';
 
@@ -250,7 +251,7 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
     var custom = binding?.custom != null;
     var text = binding?.custom ?? '';
     final form = GlobalKey<FormState>();
-    final result = await showDialog<KeyboardBinding>(
+    final result = await appDialog<KeyboardBinding>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, update) => AlertDialog(
@@ -337,6 +338,7 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
   }
 
   Future<void> _save() async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     setState(() => _saving = true);
     var saved = false;
     try {
@@ -351,6 +353,7 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not save keyboard settings.')),
+        snackBarAnimationStyle: notice,
       );
     }
   }

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'theme.dart';
 import 'theme_editor.dart';
@@ -16,7 +17,7 @@ Future<bool> confirmAction(
   String message,
   String action,
 ) async =>
-    await showDialog<bool>(
+    await appDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: Text(title),
@@ -91,7 +92,7 @@ Future<void> newSession(BuildContext context, AppState app) async {
   final labels = GlobalKey<FormState>();
   String? title;
   String? group;
-  final choice = await showDialog<_Start>(
+  final choice = await appDialog<_Start>(
     context: context,
     builder: (dialog) => ListenableBuilder(
       listenable: app,
@@ -174,6 +175,7 @@ Future<void> newSession(BuildContext context, AppState app) async {
   }
   final String? directory;
   if (app.desktop) {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     try {
       directory = await getDirectoryPath(
         confirmButtonText: 'Start session here',
@@ -184,12 +186,13 @@ Future<void> newSession(BuildContext context, AppState app) async {
           const SnackBar(
             content: Text('DERMINAL could not open the folder picker.'),
           ),
+          snackBarAnimationStyle: notice,
         );
       }
       return;
     }
   } else {
-    directory = await showDialog<String>(
+    directory = await appDialog<String>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('Choose a project folder'),
@@ -270,7 +273,7 @@ Future<void> editSession(
   required bool group,
 }) async {
   if (!app.canWrite) return;
-  final value = await showDialog<String>(
+  final value = await appDialog<String>(
     context: context,
     builder: (_) => _SessionLabelDialog(
       group: group,
@@ -331,6 +334,7 @@ void resumeSession(AppState app, Session session) {
 Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
   final handle = app.terminalFor(sid);
   if (handle == null) return;
+  final notice = Motion.native(context, Motion.snackbarStyle);
   try {
     final location = await getSaveLocation(
       suggestedName: 'derminal-output.txt',
@@ -352,12 +356,15 @@ Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
           : output,
     );
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('DERMINAL saved output.')));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('DERMINAL saved output.')),
+      snackBarAnimationStyle: notice,
+    );
   } catch (_) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('DERMINAL could not save the output.')),
+      snackBarAnimationStyle: notice,
     );
   }
 }
@@ -379,6 +386,7 @@ class SessionActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PopupMenuButton<_SessionAction>(
+    popUpAnimationStyle: Motion.popupStyle(context),
     tooltip: app.canWrite ? 'Session actions' : 'Output actions',
     enabled: !app.locked && (app.canWrite || app.desktop || onFind != null),
     icon: const Icon(Icons.more_horiz, size: 18),
@@ -866,7 +874,7 @@ String _time(DateTime stamp) {
 Future<void> showDiscovery(BuildContext context, AppState app) async {
   app.refreshDiscovery();
   try {
-    await showDialog<void>(
+    await appDialog<void>(
       context: context,
       builder: (_) => _PanelDialog(
         title: 'Discovered sessions',
@@ -1129,7 +1137,7 @@ class _NoEntries extends StatelessWidget {
 }
 
 Future<void> showDetails(BuildContext context, AppState app, Session session) =>
-    showDialog<void>(
+    appDialog<void>(
       context: context,
       builder: (_) => _PanelDialog(
         title: 'Session details',
@@ -1150,7 +1158,7 @@ Future<void> showSettings(BuildContext context, AppState app) {
     app.request('devices');
     app.loadAudit();
   }
-  return showDialog<void>(
+  return appDialog<void>(
     context: context,
     builder: (_) => _PanelDialog(
       title: 'Settings',
@@ -1406,6 +1414,7 @@ class _Settings extends StatelessWidget {
   }
 
   Future<void> _addDirectory(BuildContext context) async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     try {
       final path = await getDirectoryPath(confirmButtonText: 'Approve folder');
       if (path != null &&
@@ -1420,6 +1429,7 @@ class _Settings extends StatelessWidget {
           const SnackBar(
             content: Text('DERMINAL could not open the folder picker.'),
           ),
+          snackBarAnimationStyle: notice,
         );
       }
     }
@@ -1656,15 +1666,14 @@ class _AuditLogState extends State<_AuditLog> {
   }
 }
 
-Future<void> showPairing(BuildContext context, AppState app) =>
-    showDialog<void>(
-      context: context,
-      builder: (_) => _PanelDialog(
-        title: 'Pair a device',
-        width: 490,
-        child: _Pairing(app: app),
-      ),
-    );
+Future<void> showPairing(BuildContext context, AppState app) => appDialog<void>(
+  context: context,
+  builder: (_) => _PanelDialog(
+    title: 'Pair a device',
+    width: 490,
+    child: _Pairing(app: app),
+  ),
+);
 
 class _Pairing extends StatefulWidget {
   const _Pairing({required this.app});

@@ -70,6 +70,22 @@ class Motion extends InheritedWidget {
     curve: Curves.ease,
   );
   static const sheetStyle = AnimationStyle(duration: page, curve: drawer);
+
+  // Native menus, sheets and snackbars can't separate movement from fading.
+  static AnimationStyle native(BuildContext context, AnimationStyle style) =>
+      fromKeyboard || reduced(context) ? AnimationStyle.noAnimation : style;
+
+  static AnimationStyle popupStyle(BuildContext context) =>
+      reduced(context) ? AnimationStyle.noAnimation : const _ButtonMenuStyle();
+}
+
+// PopupMenuButton takes a style at build time. Its route reads the duration
+// when the button is activated, which is when the keyboard state matters.
+class _ButtonMenuStyle extends AnimationStyle {
+  const _ButtonMenuStyle() : super(curve: Motion.out);
+
+  @override
+  Duration get duration => Motion.fromKeyboard ? Duration.zero : Motion.menu;
 }
 
 /// Every dialog except the command palette. Reduced motion keeps only the fade.

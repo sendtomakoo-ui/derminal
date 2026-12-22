@@ -61,10 +61,18 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
     _lastAlert = _app.alertSerial;
     final message = _app.alert;
     if (message == null || !_queued.add(message)) return;
+    final keyboard = Motion.fromKeyboard;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      if (!mounted) return;
-      await _messenger.currentState
-          ?.showSnackBar(SnackBar(content: Text(message)))
+      final messenger = _messenger.currentState;
+      if (!mounted || messenger == null) return;
+      await messenger
+          .showSnackBar(
+            SnackBar(content: Text(message)),
+            snackBarAnimationStyle:
+                keyboard || Motion.reduced(messenger.context)
+                ? AnimationStyle.noAnimation
+                : Motion.snackbarStyle,
+          )
           .closed;
       _queued.remove(message);
     });

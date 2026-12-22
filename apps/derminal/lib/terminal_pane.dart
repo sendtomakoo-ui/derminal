@@ -14,6 +14,7 @@ import 'package:xterm/src/ui/input_map.dart';
 import 'package:xterm/xterm.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
 import 'terminal_keyboard.dart';
@@ -548,10 +549,12 @@ class _TerminalPaneState extends State<TerminalPane> {
 
   bool get _hasSelection => handle.controller.selection?.isCollapsed == false;
 
-  void _notice(String message) {
+  void _notice(String message, AnimationStyle style) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+      snackBarAnimationStyle: style,
+    );
   }
 
   void _selectAll() {
@@ -570,6 +573,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     final terminal = _bound;
     final selection = _hasSelection;
     final action = await showMenu<_ClipboardAction>(
+      popUpAnimationStyle: Motion.native(context, Motion.menuStyle),
       context: context,
       position: RelativeRect.fromSize(
         overlay.globalToLocal(point) & Size.zero,
@@ -666,6 +670,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   );
 
   Future<void> _copy() async {
+    final notice = Motion.native(context, Motion.snackbarStyle);
     _focus.requestFocus();
     final controller = handle.controller;
     final selection = controller.selection;
@@ -674,7 +679,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     try {
       await Clipboard.setData(ClipboardData(text: text));
     } on Exception {
-      _notice('Clipboard unavailable. Try again.');
+      _notice('Clipboard unavailable. Try again.', notice);
       return;
     }
     if (mounted &&
@@ -686,6 +691,7 @@ class _TerminalPaneState extends State<TerminalPane> {
 
   Future<void> _paste() async {
     if (!mounted || app.locked || !_sameTerminal) return;
+    final notice = Motion.native(context, Motion.snackbarStyle);
     if (!_validTarget) {
       _notice(
         app.readOnly
@@ -693,6 +699,7 @@ class _TerminalPaneState extends State<TerminalPane> {
             : _canTakeControl
             ? 'Take control to paste into this session.'
             : 'Paste requires a connected, live session.',
+        notice,
       );
       return;
     }
@@ -703,7 +710,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     try {
       data = await Clipboard.getData(Clipboard.kTextPlain);
     } on Exception {
-      _notice('Clipboard unavailable. Try again.');
+      _notice('Clipboard unavailable. Try again.', notice);
       return;
     }
     if (!mounted ||
@@ -714,7 +721,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
     final text = data?.text;
     if (text == null || text.isEmpty) {
-      _notice('Clipboard is empty.');
+      _notice('Clipboard is empty.', notice);
       return;
     }
     if (_pasteText(text) && widget.mobile) {
@@ -1037,6 +1044,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
 
     await showModalBottomSheet<void>(
+      sheetAnimationStyle: Motion.native(context, Motion.sheetStyle),
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
