@@ -158,18 +158,13 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                       ),
                     ),
                   ),
-                if (!session.status.isLive &&
-                    !session.status.hasExitResult &&
-                    canResume(app, session.claudeSessionId, session.cwd) &&
+                if (!session.status.hasExitResult &&
+                    canResumeSession(app, session) &&
                     !editingLandscape)
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
-                      onPressed: () => resumeSession(
-                        app,
-                        session.claudeSessionId,
-                        session.cwd,
-                      ),
+                      onPressed: () => resumeSession(app, session),
                       icon: const Icon(Icons.restart_alt),
                       label: const Text('Resume conversation'),
                     ),

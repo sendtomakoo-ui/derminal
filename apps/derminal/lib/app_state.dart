@@ -209,6 +209,17 @@ class AppState extends ChangeNotifier {
   bool discoveryLoaded = false;
   bool devicesLoaded = false;
   bool auditLoaded = false;
+  int? _auditBefore;
+  bool get hasOlderAudit =>
+      hostSupports('audit_paging') && _auditBefore != null;
+
+  void loadAudit({bool older = false}) {
+    if (older && !hasOlderAudit) return;
+    final cursor = _auditBefore;
+    if (!older) _auditBefore = null;
+    request('audit', {'limit': 150, if (older) 'before': cursor});
+  }
+
   LinkStatus status = LinkStatus.loading;
   String? statusDetail;
   DateTime? retryAt;
@@ -709,6 +720,7 @@ class AppState extends ChangeNotifier {
     approvedDirs = const [];
     devices = const [];
     audit = const [];
+    _auditBefore = null;
     external = const [];
     resumable = const [];
     devicesLoaded = false;
@@ -870,7 +882,7 @@ class AppState extends ChangeNotifier {
       case 'ack' || 'nack':
         final sid = _inputs.answered(text(frame['id']) ?? '');
         if (frame['t'] == 'ack' || sid == null) return;
-        rejected[sid] = text(frame['reason']) ?? 'The host gave no reason.';
+        rejected[sid] = hostReason(frame['reason']);
       case 'created':
         _requests.remove(frame['id'])?.cancel();
         final sid = text(frame['sid'])?.toLowerCase();
@@ -928,8 +940,15 @@ class AppState extends ChangeNotifier {
         devicesLoaded = true;
         devices = objects(frame['items'] ?? frame['devices']);
       case 'audit':
+        final before = frame['before'];
+        if (before != null && (!hasOlderAudit || before != _auditBefore))
+          return;
+        final page = objects(frame['items'] ?? frame['entries']);
         auditLoaded = true;
-        audit = objects(frame['items'] ?? frame['entries']);
+        audit = before == null ? page : [...audit, ...page];
+        _auditBefore = frame['more'] == true && page.isNotEmpty
+            ? number(page.last['id'])
+            : null;
       case 'pair_offer':
         pairUri = text(frame['uri']);
         pairExpires = timestamp(frame['expiresAt']);
@@ -968,12 +987,7 @@ class AppState extends ChangeNotifier {
         } else {
           _requests.remove(frame['id'])?.cancel();
         }
-        final reason = text(frame['reason']);
-        _alert(
-          reason == 'active'
-              ? 'The session is active. To stop it, choose "Close session" again.'
-              : reason ?? 'The host rejected that action.',
-        );
+        _alert(hostReason(frame['reason']));
         return;
       default:
         return;

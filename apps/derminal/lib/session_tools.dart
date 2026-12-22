@@ -278,12 +278,21 @@ Future<void> editSession(
 String _pathKey(String path) =>
     path.replaceAll('/', '\\').replaceFirst(RegExp(r'\\+$'), '').toLowerCase();
 
+bool canResumeSession(AppState app, Session session) =>
+    (session.kind != SessionKind.powershell ||
+        app.hostSupports('powershell_resume')) &&
+    canResume(app, session.claudeSessionId, session.cwd);
+
 bool canResume(AppState app, String? id, String? cwd) {
-  if (!app.canWrite || id == null || cwd == null) return false;
+  if (!app.canWrite || app.locked || id == null || cwd == null) return false;
   final conversation = id.toLowerCase();
   if (app.sessions.values.any(
         (s) =>
-            s.status.isLive && s.claudeSessionId?.toLowerCase() == conversation,
+            s.claudeSessionId?.toLowerCase() == conversation &&
+            s.status.isLive &&
+            !(s.kind == SessionKind.powershell &&
+                s.status == SessionStatus.running &&
+                s.activity == SessionActivity.powershell),
       ) ||
       app.external.any(
         (s) => text(s['sessionId'])?.toLowerCase() == conversation,
@@ -299,10 +308,14 @@ bool canResume(AppState app, String? id, String? cwd) {
   });
 }
 
-void resumeSession(AppState app, String? id, String? cwd) {
-  if (canResume(app, id, cwd)) {
-    app.requestSession('resume', {'claudeSessionId': id, 'cwd': cwd});
-  }
+void resumeSession(AppState app, Session session) {
+  final current = app.sessions[session.sid];
+  if (current == null || !canResumeSession(app, current)) return;
+  app.requestSession('resume', {
+    'claudeSessionId': current.claudeSessionId,
+    'cwd': current.cwd,
+    if (current.kind == SessionKind.powershell) 'mode': 'powershellClaude',
+  });
 }
 
 Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
@@ -383,8 +396,7 @@ class SessionActions extends StatelessWidget {
           value: _SessionAction.pin,
           child: Text(session.pinned ? 'Unpin' : 'Pin'),
         ),
-        if (!session.status.isLive &&
-            canResume(app, session.claudeSessionId, session.cwd))
+        if (canResumeSession(app, session))
           const PopupMenuItem(
             value: _SessionAction.resume,
             child: Text('Resume conversation'),
@@ -417,7 +429,7 @@ class SessionActions extends StatelessWidget {
         case _SessionAction.pin:
           app.request('pin', {'sid': current.sid, 'value': !current.pinned});
         case _SessionAction.resume:
-          resumeSession(app, current.claudeSessionId, current.cwd);
+          resumeSession(app, current);
         case _SessionAction.close:
           unawaited(closeSession(context, app, current));
       }
@@ -738,7 +750,8 @@ class SessionDetails extends StatelessWidget {
               ? 'This device'
               : controller == app.deviceId
               ? 'Another connection on this device'
-              : app.devices
+              : session.controllerName ??
+                    app.devices
                         .where(
                           (item) =>
                               (item['deviceId'] ?? item['id']) == controller,
@@ -945,14 +958,10 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
                 ListTile(
                   title: Text(session.title),
                   subtitle: session.cwd == null ? null : Text(session.cwd!),
-                  trailing: canResume(app, session.claudeSessionId, session.cwd)
+                  trailing: canResumeSession(app, session)
                       ? TextButton(
                           onPressed: () {
-                            resumeSession(
-                              app,
-                              session.claudeSessionId,
-                              session.cwd,
-                            );
+                            resumeSession(app, session);
                             Navigator.pop(context);
                           },
                           child: const Text('Resume'),
@@ -998,7 +1007,11 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
         trailing: resume && canResume(app, id, cwd)
             ? TextButton(
                 onPressed: () {
-                  resumeSession(app, id, cwd);
+                  if (!canResume(app, id, cwd)) return;
+                  app.requestSession('resume', {
+                    'claudeSessionId': id,
+                    'cwd': cwd,
+                  });
                   Navigator.pop(context);
                 },
                 child: const Text('Resume'),
@@ -1055,7 +1068,7 @@ Future<void> showSettings(BuildContext context, AppState app) {
   if (app.desktop) {
     app.request('settings_get');
     app.request('devices');
-    app.request('audit', {'limit': 150});
+    app.loadAudit();
   }
   return showDialog<void>(
     context: context,
@@ -1461,7 +1474,7 @@ class _AuditLogState extends State<_AuditLog> {
           trailing: ToolButton(
             'Refresh audit log',
             Icons.refresh,
-            app.online ? () => app.request('audit', {'limit': 150}) : null,
+            app.online ? app.loadAudit : null,
             dense: true,
           ),
         ),
@@ -1515,6 +1528,11 @@ class _AuditLogState extends State<_AuditLog> {
             dense: true,
             title: Text(_eventLabel(record)),
             subtitle: Text(_details(record)),
+          ),
+        if (app.online && app.hasOlderAudit)
+          TextButton(
+            onPressed: () => app.loadAudit(older: true),
+            child: const Text('Load older events'),
           ),
       ],
     );
@@ -1623,8 +1641,12 @@ class _PairingState extends State<_Pairing> {
                 title: Text(
                   text(entry.value['deviceName']) ?? 'Unnamed device',
                 ),
-                subtitle: const Text(
-                  'This device has requested access to the host.',
+                subtitle: Text(
+                  [
+                    'This device has requested access to the host.',
+                    if (text(entry.value['ip']) case final ip?)
+                      'IP address: $ip',
+                  ].join('\n'),
                 ),
               ),
               CheckboxListTile(

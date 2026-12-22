@@ -212,6 +212,42 @@ class PairOffer {
 
 const clientCapabilities = ['snapshot_pages'];
 
+const _hostReasons = {
+  'invalid_request': 'The host could not understand the request.',
+  'input_too_large': 'Send a smaller selection of text.',
+  'not_running': 'The session is no longer running.',
+  'not_controller': 'Take control of this session first.',
+  'input_busy': 'The terminal is busy. Try again in a moment.',
+  'local_only': 'This action is available only on the host PC.',
+  'read_only': 'This device has read-only access.',
+  'unavailable': 'This action is currently unavailable.',
+  'host_error': 'The host encountered an error. Try again.',
+  'unknown_session': 'The host could not find this session.',
+  'invalid_cwd': 'Choose an existing project folder on the host PC.',
+  'cwd_not_approved': 'Approve this folder in Settings on the host PC first.',
+  'claude_not_found': 'The host could not find Claude Code.',
+  'hook_not_found': 'The host could not find the DERMINAL hook.',
+  'claude_launch_failed': 'The host could not start Claude Code.',
+  'cmd_requires_local_cwd': 'Choose a local folder for Command Prompt.',
+  'session_live': 'This conversation is already running.',
+  'unknown_resume_cwd': 'The host could not find the conversation’s folder.',
+  'resume_cwd_mismatch': 'Resume this conversation in its original folder.',
+  'resize_failed': 'The host could not resize the terminal.',
+  'invalid_value': 'The host could not use this value.',
+  'active': 'The session is active. To stop it, choose "Close session" again.',
+  'tailnet_unavailable': 'Connect the host PC to Tailscale first.',
+  'invalid_pair_decision': 'The host could not apply this pairing decision.',
+  'unknown_device': 'The host could not find this device.',
+  'invalid_approved_dirs': 'Check the list of approved folders.',
+  'invalid_approved_dir': 'Choose an existing folder to approve.',
+  'invalid_scrollback': 'Choose a valid scrollback size.',
+  'invalid_startup': 'The host could not apply the startup setting.',
+  'theme_too_large': 'The theme exceeds the 64 KiB sync limit.',
+};
+
+String hostReason(Object? code) =>
+    _hostReasons[code] ?? 'The host could not complete the request.';
+
 enum SessionKind { managed, resumed, powershell }
 
 enum SessionActivity { claude, powershell, unknown }
@@ -282,9 +318,7 @@ class Session {
       activity =
           SessionActivity.values.asNameMap()[data['activity']] ??
           SessionActivity.unknown,
-      claudeSessionId = data['kind'] == 'powershell'
-          ? null
-          : text(data['claudeSessionId']),
+      claudeSessionId = text(data['claudeSessionId']),
       cwd = text(data['cwd']),
       title = text(data['title']) ?? folderName(text(data['cwd'])),
       group = text(data['group']),
@@ -295,6 +329,7 @@ class Session {
       model = text(data['model']),
       usage = jsonObject(data['usage']),
       controller = text(data['controller']),
+      controllerName = text(data['controllerName']),
       controllerConnectionId = text(data['controllerConnectionId'])
           ?.toLowerCase(),
       cols = number(data['cols']),
@@ -317,6 +352,7 @@ class Session {
   final String? model;
   final Json? usage;
   final String? controller;
+  final String? controllerName;
   final String? controllerConnectionId;
   final int? cols;
   final int? rows;

@@ -313,7 +313,9 @@ void main() {
     expect(app.input(_sid, '${'é' * 32768}a'), isFalse);
     final id = link.messages('input').single['id'];
     await link.receive('nack', {'id': id, 'reason': 'input_busy'});
-    expect(app.rejected, {_sid: 'input_busy'});
+    expect(app.rejected, {
+      _sid: 'The terminal is busy. Try again in a moment.',
+    });
     app.clearInputNotice(_sid);
     await link.receive('nack', {'id': id, 'reason': 'invalid_request'});
     await link.drop();
