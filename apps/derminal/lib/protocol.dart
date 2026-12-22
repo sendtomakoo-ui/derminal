@@ -234,6 +234,7 @@ const _hostReasons = {
   'resume_cwd_mismatch': 'Resume this conversation in its original folder.',
   'resize_failed': 'The host could not resize the terminal.',
   'invalid_value': 'The host could not use this value.',
+  'claude_name_unavailable': 'The name could not be saved in Claude. Send Claude a message, then try again.',
   'active': 'The session is active. To stop it, choose "Close session" again.',
   'tailnet_unavailable': 'Connect the host PC to Tailscale first.',
   'invalid_pair_decision': 'The host could not apply this pairing decision.',
@@ -321,6 +322,7 @@ class Session {
       claudeSessionId = text(data['claudeSessionId']),
       cwd = text(data['cwd']),
       title = text(data['title']) ?? folderName(text(data['cwd'])),
+      savedTitle = text(data['savedTitle']),
       group = text(data['group']),
       pinned = data['pinned'] == true,
       status = SessionStatus.parse(data['status']),
@@ -344,6 +346,9 @@ class Session {
   final String? claudeSessionId;
   final String? cwd;
   final String title;
+
+  /// The name that returns later. Only set while [title] is temporary.
+  final String? savedTitle;
   final String? group;
   final bool pinned;
   final SessionStatus status;
@@ -375,9 +380,14 @@ List<SessionGroup> groupSessions(
   final query = filter.trim().toLowerCase();
   for (final session in sessions) {
     if (query.isNotEmpty &&
-        !<String?>[session.title, session.group, session.cwd]
-            .whereType<String>()
-            .any((value) => value.toLowerCase().contains(query))) {
+        !<String?>[
+          session.title,
+          session.savedTitle,
+          session.group,
+          session.cwd,
+        ].whereType<String>().any(
+          (value) => value.toLowerCase().contains(query),
+        )) {
       continue;
     }
     final group = session.group;

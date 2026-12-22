@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'app_state.dart';
 import 'protocol.dart';
+import 'session_names.dart';
 import 'theme.dart';
 import 'theme_editor.dart';
 
@@ -439,7 +440,7 @@ class SessionActions extends StatelessWidget {
         case _SessionAction.paste:
           onPaste?.call();
         case _SessionAction.rename:
-          unawaited(editSession(context, app, current, group: false));
+          unawaited(renameSession(context, app, current));
         case _SessionAction.group:
           unawaited(editSession(context, app, current, group: true));
         case _SessionAction.pin:
@@ -920,9 +921,14 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
         .where(
           (entry) =>
               query.isEmpty ||
-              [_name(entry), text(entry['cwd']), _date(entry)]
-                  .whereType<String>()
-                  .any((field) => field.toLowerCase().contains(query)),
+              [
+                _name(entry),
+                text(entry['prompt']),
+                text(entry['cwd']),
+                _date(entry),
+              ].whereType<String>().any(
+                (field) => field.toLowerCase().contains(query),
+              ),
         )
         .toList();
     final live = app.sessions.values
