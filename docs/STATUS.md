@@ -104,9 +104,12 @@ In a private window, Ctrl+C copied selected text without sending input. The next
 
 ## Open checks for 1.1.0+2
 
+### Passed since
+
+- `packaging/android/test-signing.ps1` passed on 2026-12-22 with throwaway signing files. It covers explicit setup, file permissions, read-only verification, and empty and incomplete signing pairs.
+
 ### Blocked
 
-- `packaging/android/test-signing.ps1` stopped after two failed runs. The first run created a key by mistake in a test profile. The second run confirmed that the script refused an empty profile, but `Set-Acl` required `SeSecurityPrivilege`. The corrected test passed a syntax check but did not run again. It still needs to check how the script handles an incomplete signing pair and whether it preserves existing file permissions.
 - Android Debug Bridge listed no devices at the start. Use a phone and an awake Windows computer on the same Tailscale network. Check the APK upgrade, pairing, permissions and reconnection over Wi-Fi and cellular data. Turn [Stay connected](../releases/REMOTE-ACCESS.md#stay-connected-on-android) on and off. Check biometric lock and session alerts.
 
 ### Not tested

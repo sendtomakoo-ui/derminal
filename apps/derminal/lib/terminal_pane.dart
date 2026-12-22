@@ -49,6 +49,10 @@ class TerminalPane extends StatefulWidget {
 
 enum _ClipboardAction { copy, paste, selectAll, clear }
 
+// The line moves with scrollback. Its text index is in UTF-16 code units.
+typedef _SearchPoint = ({BufferLine line, int x});
+typedef _SearchHit = ({_SearchPoint start, _SearchPoint end});
+
 class _TerminalPaneState extends State<TerminalPane> {
   final _scroll = ScrollController();
   final _focus = FocusNode(debugLabel: 'Terminal');
@@ -62,7 +66,10 @@ class _TerminalPaneState extends State<TerminalPane> {
   final _view = GlobalKey<TerminalViewState>();
   final _ime = GlobalKey<CustomTextEditState>();
   final _pointers = <int, Offset>{};
-  final _hits = <({int line, int start, int end})>[];
+  final _hits = <_SearchHit>[];
+  int _searchEpoch = 0;
+  bool _scanning = false;
+  bool _refreshPending = false;
   late Terminal _bound;
   TerminalHighlight? _highlight;
   Timer? _searchDebounce;
@@ -75,6 +82,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   bool _openImeOnControl = false;
   bool _imeEnabled = false;
   String? _composing;
+  String? _failedDraft;
   ({int pointer, Offset position, Duration time})? _tap;
   int _hit = -1;
   double? _pinchStart;
@@ -133,7 +141,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   @override
   void initState() {
     super.initState();
-    _bound = handle.terminal..addListener(_restore);
+    _bound = handle.terminal..addListener(_terminalChanged);
     _selected = app.selected;
     _connection = app.connectionId;
     app.addListener(_checkTarget);
@@ -150,6 +158,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     super.didUpdateWidget(oldWidget);
     final terminalChanged = _bound != handle.terminal;
     final sessionChanged = oldWidget.session.sid != session.sid;
+    if (sessionChanged || oldWidget.app != app) _failedDraft = null;
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_checkTarget);
       app.addListener(_checkTarget);
@@ -168,18 +177,15 @@ class _TerminalPaneState extends State<TerminalPane> {
       _localPointer = null;
     }
     if (terminalChanged) {
-      _bound.removeListener(_restore);
-      _bound = handle.terminal..addListener(_restore);
-      _clearHighlight();
-      _hits.clear();
-      _hit = -1;
-      if (widget.search) _queueSearch();
+      _bound.removeListener(_terminalChanged);
+      _bound = handle.terminal..addListener(_terminalChanged);
       _restore();
+      if (widget.search) _queueSearch();
     }
     if (widget.search && !oldWidget.search) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _focusSearch());
     } else if (!widget.search && oldWidget.search) {
-      _clearHighlight();
+      _cancelSearch();
       _focus.requestFocus();
     }
     if (widget.mobile) {
@@ -336,78 +342,188 @@ class _TerminalPaneState extends State<TerminalPane> {
     );
   }
 
-  void _queueSearch() {
+  void _terminalChanged() {
+    _restore();
+    if (widget.search && _query.text.isNotEmpty) _refreshSearch();
+  }
+
+  void _refreshSearch() {
+    // Output must not postpone a pending query or interrupt a running scan.
+    if (_scanning) {
+      _refreshPending = true;
+    } else if (_searchDebounce?.isActive != true) {
+      _searchDebounce = Timer(
+        const Duration(milliseconds: 500),
+        () => _search(refresh: true),
+      );
+    }
+  }
+
+  void _cancelSearch() {
+    _searchEpoch++;
+    _scanning = _refreshPending = false;
     _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 140), _search);
+    _clearHighlight();
+    _hits.clear();
+    _hit = -1;
+  }
+
+  void _queueSearch() {
+    final hadHits = _hits.isNotEmpty;
+    _cancelSearch();
+    if (hadHits) setState(() {});
+    if (_query.text.isNotEmpty) {
+      _searchDebounce = Timer(const Duration(milliseconds: 140), _search);
+    }
   }
 
   void _clearHighlight() {
+    _highlight?.p1.dispose();
+    _highlight?.p2.dispose();
     _highlight?.dispose();
     _highlight = null;
   }
 
-  void _search() {
+  Future<void> _search({bool refresh = false}) async {
     if (!mounted || !widget.search) return;
-    final query = _query.text;
-    _clearHighlight();
-    _hits.clear();
-    _hit = -1;
-    if (query.isNotEmpty) {
-      final pattern = RegExp(RegExp.escape(query), caseSensitive: false);
-      final lines = _bound.buffer.lines;
-      for (var y = 0; y < lines.length && _hits.length < 10000; y++) {
-        final line = lines[y].getText();
-        for (final match
-            in pattern.allMatches(line).take(10000 - _hits.length)) {
-          _hits.add((line: y, start: match.start, end: match.end));
+    if (!refresh) _cancelSearch();
+    _scanning = true;
+    final epoch = _searchEpoch;
+    final pattern = RegExp(RegExp.escape(_query.text), caseSensitive: false);
+    final lines = _bound.buffer.lines;
+    // Bound this pass to existing output even if new lines keep arriving.
+    final last = lines[lines.length - 1];
+    final hits = <_SearchHit>[];
+    final text = StringBuffer();
+    final starts = <_SearchPoint>[];
+    final slice = Stopwatch()..start();
+    for (var y = 0; y < lines.length && hits.length < 10000; y++) {
+      final line = lines[y];
+      starts.add((line: line, x: text.length));
+      text.write(line.getText());
+      if (line == last || y + 1 == lines.length || !lines[y + 1].isWrapped) {
+        // Match logical lines. Keep UTF-16 indices until a hit is displayed.
+        var row = 0;
+        _SearchPoint locate(int index, {bool end = false}) {
+          while (row + 1 < starts.length &&
+              starts[row + 1].x <= (end ? index - 1 : index)) {
+            row++;
+          }
+          return (line: starts[row].line, x: index - starts[row].x);
         }
+
+        for (final match in pattern.allMatches(text.toString())) {
+          hits.add((
+            start: locate(match.start),
+            end: locate(match.end, end: true),
+          ));
+          if (hits.length == 10000) break;
+        }
+        starts.clear();
+        text.clear();
+      }
+      if (line == last) break;
+      if (slice.elapsedMicroseconds >= 3000) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted || epoch != _searchEpoch) return;
+        // Output can trim the top of the circular buffer during a yield.
+        if (!last.attached) break;
+        if (line.attached) {
+          y = line.index;
+        } else {
+          starts.clear();
+          text.clear();
+          y = -1;
+        }
+        slice.reset();
       }
     }
-    if (_hits.isNotEmpty) {
-      _hit = _hits.length - 1;
-      _showHit();
+    _scanning = false;
+    if (_refreshPending) {
+      _refreshPending = false;
+      _refreshSearch();
+    }
+    final previous = _hit < 0 ? null : _hits[_hit].start;
+    _hits
+      ..clear()
+      ..addAll(hits.where(_attached));
+    _hit = _hits.length - 1;
+    if (_hits.isEmpty) {
+      _clearHighlight();
+    } else {
+      if (previous != null) _hit = _nearestHit(previous);
+      _showHit(scroll: !refresh);
     }
     setState(() {});
+  }
+
+  bool _attached(_SearchHit hit) {
+    final lines = _bound.buffer.lines;
+    bool current(BufferLine line) =>
+        line.attached &&
+        line.index >= 0 &&
+        line.index < lines.length &&
+        lines[line.index] == line;
+    return current(hit.start.line) && current(hit.end.line);
+  }
+
+  int _nearestHit(_SearchPoint previous) {
+    if (!previous.line.attached) return 0;
+    var nearest = 0;
+    var distance = double.infinity;
+    for (var i = 0; i < _hits.length; i++) {
+      final point = _hits[i].start;
+      final delta =
+          (point.line.index - previous.line.index) * _bound.viewWidth +
+          point.x -
+          previous.x;
+      if (delta == 0) return i;
+      if (delta.abs() < distance) {
+        distance = delta.abs().toDouble();
+        nearest = i;
+      }
+    }
+    return nearest;
   }
 
   void _nextHit(int step) {
-    if (_hits.isEmpty) return;
-    _hit = (_hit + step) % _hits.length;
-    _showHit();
-    setState(() {});
+    for (var i = 0; i < _hits.length; i++) {
+      _hit = (_hit + step) % _hits.length;
+      if (!_attached(_hits[_hit])) continue;
+      _showHit(scroll: true);
+      setState(() {});
+      return;
+    }
   }
 
-  void _showHit() {
+  void _showHit({required bool scroll}) {
     _clearHighlight();
     final hit = _hits[_hit];
-    final lines = _bound.buffer.lines;
-    if (hit.line >= lines.length) return;
-    final line = lines[hit.line];
-    int cell(int index) {
+    CellAnchor anchor(_SearchPoint index) {
+      final line = index.line;
       var character = 0;
       for (var i = 0; i < line.length; i++) {
         final code = line.getCodePoint(i);
-        if (code == 0) continue;
-        if (character >= index) return i;
+        if (code == 0 && i > 0 && line.getWidth(i - 1) == 2) continue;
+        if (character >= index.x) return line.createAnchor(i);
         character += code > 0xffff ? 2 : 1;
-        if (character == index) {
-          return math.min(line.length, i + math.max(1, line.getWidth(i)));
-        }
       }
-      return line.length;
+      return line.createAnchor(line.length);
     }
 
     _highlight = handle.controller.highlight(
-      p1: line.createAnchor(cell(hit.start)),
-      p2: line.createAnchor(cell(hit.end)),
+      p1: anchor(hit.start),
+      p2: anchor(hit.end),
       color: DerminalColors.of(context).signal.withValues(alpha: .33),
     );
+    if (!scroll) return;
     final rowHeight = _view.currentState?.renderTerminal.lineHeight;
     if (_scroll.hasClients &&
         _scroll.position.hasContentDimensions &&
         rowHeight != null) {
       final position = _scroll.position;
-      final target = rowHeight * hit.line - position.viewportDimension / 2;
+      final target =
+          rowHeight * hit.start.line.index - position.viewportDimension / 2;
       _scroll.jumpTo(
         target.clamp(position.minScrollExtent, position.maxScrollExtent),
       );
@@ -580,7 +696,12 @@ class _TerminalPaneState extends State<TerminalPane> {
         !_validTarget) {
       return;
     }
-    if (_pasteText(data?.text ?? '') && widget.mobile) {
+    final text = data?.text;
+    if (text == null || text.isEmpty) {
+      _notice('Clipboard is empty.');
+      return;
+    }
+    if (_pasteText(text) && widget.mobile) {
       handle.controller.clearSelection();
     }
   }
@@ -876,7 +997,23 @@ class _TerminalPaneState extends State<TerminalPane> {
   Future<void> _composer() async {
     if (!_validTarget) return;
     final epoch = _inputEpoch;
-    var text = '';
+    final target = handle;
+    var text = _failedDraft ?? '';
+    String? error;
+
+    String? send() {
+      if (!mounted || epoch != _inputEpoch || !_validTarget) {
+        return 'Session control changed. Reopen Compose after taking control.';
+      }
+      if (text.replaceAll(_pasteControls, '').isEmpty) {
+        return 'Enter some text to send.';
+      }
+      final before = app.alertSerial;
+      if (_pasteText(text, enter: true)) return null;
+      if (before != app.alertSerial && app.alert != null) return app.alert;
+      return 'Could not send. Check the connection and try again.';
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -885,37 +1022,50 @@ class _TerminalPaneState extends State<TerminalPane> {
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Compose text', style: Theme.of(sheet).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              TextField(
-                onChanged: (value) => text = value,
-                keyboardType: TextInputType.multiline,
-                autofocus: true,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  hintText: 'DERMINAL sends Enter after your text.',
+          child: StatefulBuilder(
+            builder: (context, update) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Compose text',
+                  style: Theme.of(sheet).textTheme.titleLarge,
                 ),
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    if (!mounted || epoch != _inputEpoch || !_validTarget) {
-                      return;
-                    }
-                    if (_pasteText(text, enter: true)) Navigator.pop(sheet);
-                  },
-                  icon: const Icon(Icons.send),
-                  label: const Text('Send with Enter'),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: text,
+                  onChanged: (value) => text = value,
+                  keyboardType: TextInputType.multiline,
+                  autofocus: true,
+                  minLines: 2,
+                  maxLines: 6,
+                  decoration: InputDecoration(
+                    hintText: 'DERMINAL sends Enter after your text.',
+                    errorText: error,
+                    errorMaxLines: 3,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      final message = send();
+                      if (mounted && handle == target) {
+                        _failedDraft = message == null ? null : text;
+                      }
+                      if (message == null) {
+                        Navigator.pop(sheet);
+                      } else {
+                        update(() => error = message);
+                      }
+                    },
+                    icon: const Icon(Icons.send),
+                    label: const Text('Send with Enter'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1036,8 +1186,10 @@ class _TerminalPaneState extends State<TerminalPane> {
       autofocus: compact || (!widget.search && (active || _canTakeControl)),
       readOnly: !active,
       autoResize: compact && active,
-      // xterm omits the hardware focus listener entirely when read-only.
-      hardwareKeyboardOnly: active,
+      shortcuts: active ? const <ShortcutActivator, Intent>{} : null,
+      // On Windows, leave printable keys to the text client (including IME).
+      // Mobile already has a separate text client and hardware listener.
+      hardwareKeyboardOnly: active && widget.mobile,
       onKeyEvent: _keyEvent,
       onSecondaryTapUp: (details, _) =>
           unawaited(_contextMenu(details.globalPosition)),
@@ -1390,7 +1542,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     _searchDebounce?.cancel();
     _resizeDebounce?.cancel();
     _clearTypingRequest();
-    _bound.removeListener(_restore);
+    _bound.removeListener(_terminalChanged);
     _clearHighlight();
     _scroll.dispose();
     _focus.removeListener(_clearCompositionOnBlur);

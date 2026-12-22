@@ -36,6 +36,25 @@ internal sealed class ByteRing(int capacity)
         }
     }
 
+    public (ulong Start, ulong End) ReplayRange()
+    {
+        lock (_gate)
+        {
+            ulong start = Start;
+            if (start > 0)
+            {
+                // Leave room for output arriving between the reset and the first replay frame.
+                start += (_end - start) / 4;
+                for (int i = 0; i < 3 && start < _end && (_bytes[start % (ulong)_bytes.Length] & 0xC0) == 0x80; i++)
+                {
+                    start++;
+                }
+            }
+
+            return (start, _end);
+        }
+    }
+
     public RingRead Read(ulong from, int maximum)
     {
         lock (_gate)

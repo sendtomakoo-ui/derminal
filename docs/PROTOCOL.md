@@ -123,7 +123,7 @@ A `powershell` terminal starts with `claudeSessionId: null`. When Claude starts 
 
 `approval` means Claude is asking for permission. It clears when the answer is sent, a tool finishes, or the turn ends. `waiting` covers a finished, failed or interrupted turn.
 
-`claudeAccount` can start as `unknown` while the host probes `claude auth status --help` once. Supported CLI status checks prefer JSON. Both commands have a five-second timeout. Results are cached for 10 seconds, with an early refresh when a PowerShell terminal returns from Claude. If unavailable, a nonempty `ANTHROPIC_API_KEY` indicates `loggedIn`/`apiKey`; otherwise the fallback is `unknown`/`null`. No account identifier, credential or command output is included.
+`claudeAccount` can start as `unknown` while the host probes `claude auth status --help`. It keeps the first successful answer and retries a failed probe at the next check. Supported CLI status checks prefer JSON. Both commands have a five-second timeout. The host checks only while a client is connected. Results are cached for 10 seconds, with an early refresh when a PowerShell terminal returns from Claude. If unavailable, a nonempty `ANTHROPIC_API_KEY` indicates `loggedIn`/`apiKey`; otherwise the fallback is `unknown`/`null`. No account identifier, credential or command output is included.
 
 ### Examples
 
