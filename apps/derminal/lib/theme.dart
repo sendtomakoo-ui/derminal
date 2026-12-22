@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'theme_spec.dart';
 
@@ -408,6 +409,50 @@ class ToolButton extends StatelessWidget {
   );
 }
 
+// Only mounted, visible working dots subscribe. All dots share one 12 Hz timer.
+final _workingPulse = _WorkingPulse();
+
+class _WorkingPulse extends ValueNotifier<double> with WidgetsBindingObserver {
+  _WorkingPulse() : super(1);
+  Timer? _timer;
+
+  @override
+  void addListener(VoidCallback listener) {
+    final first = !hasListeners;
+    super.addListener(listener);
+    if (first) {
+      WidgetsBinding.instance.addObserver(this);
+      _update(WidgetsBinding.instance.lifecycleState);
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      WidgetsBinding.instance.removeObserver(this);
+      _update(null);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _update(state);
+
+  void _update(AppLifecycleState? state) {
+    if (!hasListeners ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(const Duration(milliseconds: 83), (timer) {
+      value = .4 + ((timer.tick % 16) - 8).abs() * .075;
+    });
+  }
+}
+
 class StatusPill extends StatelessWidget {
   const StatusPill(this.status, {super.key});
   final SessionStatus status;
@@ -422,6 +467,13 @@ class StatusPill extends StatelessWidget {
       SessionStatus.error => c.bad,
       _ => c.muted,
     };
+    final dot = DecoratedBox(
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+    final pulse =
+        status == SessionStatus.working &&
+        !Motion.reduced(context) &&
+        TickerMode.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: color.withValues(alpha: .35)),
@@ -434,20 +486,14 @@ class StatusPill extends StatelessWidget {
           children: [
             SizedBox.square(
               dimension: 7,
-              child:
-                  status == SessionStatus.working &&
-                      !MediaQuery.disableAnimationsOf(context)
-                  ? CircularProgressIndicator(
-                      strokeWidth: 1.4,
-                      color: color,
-                      constraints: const BoxConstraints(),
+              child: pulse
+                  ? ValueListenableBuilder<double>(
+                      valueListenable: _workingPulse,
+                      child: dot,
+                      builder: (_, level, child) =>
+                          Opacity(opacity: level, child: child),
                     )
-                  : DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
+                  : dot,
             ),
             const SizedBox(width: 5),
             Text(
