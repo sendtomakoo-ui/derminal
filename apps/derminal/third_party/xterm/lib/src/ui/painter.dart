@@ -25,7 +25,7 @@ class TerminalPainter {
   /// cell no longer produces the same visual output. For example, when
   /// [_textStyle] is changed, or when the system font changes.
   final _paragraphCache = ParagraphCache<int>(10240);
-  final _runCache = ParagraphCache<(String, int, int)>(512);
+  final _runCache = ParagraphCache<(String, int, int)>(2048);
 
   TerminalStyle get textStyle => _textStyle;
   TerminalStyle _textStyle;
