@@ -68,7 +68,7 @@ Curves: out `Cubic(.23, 1, .32, 1)`, in-out `Cubic(.77, 0, .175, 1)`, drawer `Cu
 
 - The list and the terminal are real pages. `app.selected` stays the source of truth, and predictive back works.
 - List rows stagger by 30 ms on the first load only. Filters cross-fade.
-- The approval and selection bars slide from the bottom.
+- The selection bar slides from the bottom. The approval bar does too, but slides from the top when the cursor is near the bottom, so it never covers Claude's choices.
 - Compose is a draggable sheet that settles with the spring.
 - The key deck slides, then the terminal resizes once. Keys change color only. Layers cross-fade. An armed key has an outline; a locked key has a solid line.
 - The read-only banner and landscape editing fade.
