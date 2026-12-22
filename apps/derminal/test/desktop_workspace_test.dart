@@ -187,6 +187,27 @@ void main() {
     },
   );
 
+  testWidgets('palette renames the current session', (tester) async {
+    final host = await start(tester);
+    await tester.tap(find.byTooltip('Command palette (Ctrl+K)'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Type a command'),
+      'rename',
+    );
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, host.app.current!.title),
+      'Renamed',
+    );
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final sent = host.sent('rename').single;
+    expect((sent['sid'], sent['value']), (first, 'Renamed'));
+  });
+
   testWidgets('narrow details button is not selected when panel hidden', (
     tester,
   ) async {

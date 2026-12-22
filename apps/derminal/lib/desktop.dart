@@ -9,6 +9,7 @@ import 'app_state.dart';
 import 'motion.dart';
 import 'panel_slide.dart';
 import 'protocol.dart';
+import 'session_names.dart';
 import 'session_tools.dart';
 import 'terminal_pane.dart';
 import 'theme.dart';
@@ -341,6 +342,12 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     }
   }
 
+  void _renameCurrent() {
+    if (_focusedSession case final Session session) {
+      unawaited(renameSession(context, app, session));
+    }
+  }
+
   void _newTab() {
     _keyboardCreate = _keyboardAction;
     unawaited(newSession(context, app));
@@ -532,8 +539,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
         ),
       if (app.current != null) ...[
         ('Find in terminal', 'Ctrl+Shift+F', Icons.search, _search),
-        if (app.canWrite)
+        if (app.canWrite) ...[
+          ('Rename session', null, Icons.edit_outlined, _renameCurrent),
           ('Close session', 'Ctrl+W', Icons.close, _closeCurrent),
+        ],
       ],
       if (app.sessions.length > 1 && app.current != null) ...[
         (
