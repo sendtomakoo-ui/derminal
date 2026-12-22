@@ -27,6 +27,7 @@ class DesktopWorkspace extends StatefulWidget {
 }
 
 const _tabEntryOffset = 8.0;
+const _titleHover = Duration(milliseconds: 100);
 
 class _DesktopWorkspaceState extends State<DesktopWorkspace>
     with TickerProviderStateMixin {
@@ -94,6 +95,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   bool _holdGrid = false;
   (String?, int, bool, bool, double)? _tabTarget;
   bool? _stopEnabled;
+  bool _pairing = false;
+  late final _pairPulse = AnimationController(
+    vsync: this,
+    duration: Motion.fade * 2,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
   AppState get app => widget.app;
 
   @override
@@ -232,6 +240,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   }
 
   void _updateStopItem() {
+    if (_pairing != app.pendingPairs.isNotEmpty) {
+      _pairing = !_pairing;
+      if (_pairing) _pairPulse.forward(from: 0);
+    }
     final enabled = app.online && !app.stopping;
     if (enabled == _stopEnabled) return;
     _stopEnabled = enabled;
@@ -349,8 +361,9 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
         final from =
             keys[_active]?.currentContext?.findRenderObject() as RenderBox?;
         final to = keys[next]?.currentContext?.findRenderObject() as RenderBox?;
-        if (from == null || to == null || !from.hasSize || !to.hasSize)
+        if (from == null || to == null || !from.hasSize || !to.hasSize) {
           return 0;
+        }
         final gap =
             from.localToGlobal(Offset.zero) - to.localToGlobal(Offset.zero);
         final offset =
@@ -573,6 +586,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     ];
     final action = await showDialog<VoidCallback>(
       context: context,
+      animationStyle: AnimationStyle.noAnimation,
       builder: (_) => _CommandPalette(commands: commands),
     );
     if (mounted && !app.locked) action?.call();
@@ -581,6 +595,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   Widget _titleBar(BuildContext context) {
     final c = DerminalColors.of(context);
     final window = _window;
+    Widget tool(
+      String label,
+      IconData icon,
+      VoidCallback action, {
+      bool selected = false,
+    }) => _TitleFeedback(
+      child: ToolButton(label, icon, action, selected: selected, dense: true),
+    );
     return Material(
       color: c.deck,
       child: SizedBox(
@@ -588,12 +610,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
         child: Row(
           children: [
             const SizedBox(width: 8),
-            ToolButton(
+            tool(
               _sidebar ? 'Hide sessions sidebar' : 'Show sessions sidebar',
               Icons.view_sidebar_outlined,
               _toggleSidebar,
               selected: _sidebar,
-              dense: true,
             ),
             Expanded(
               child: wm.DragToMoveArea(
@@ -612,51 +633,78 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
               ),
             ),
             if (app.pendingPairs.isNotEmpty)
-              TextButton.icon(
-                onPressed: () => showPairing(context, app),
-                icon: Icon(Icons.phone_android, size: 15, color: c.signal),
-                label: Text('Pairing requests (${app.pendingPairs.length})'),
+              _TitleFeedback(
+                child: FadeTransition(
+                  opacity: _pairPulse.drive(
+                    CurveTween(
+                      curve: const Interval(0, .5, curve: Curves.ease),
+                    ),
+                  ),
+                  child: ScaleTransition(
+                    scale: _reduced
+                        ? kAlwaysCompleteAnimation
+                        : _pairPulse.drive(
+                            TweenSequence<double>([
+                              TweenSequenceItem(
+                                tween: Tween(
+                                  begin: 1.0,
+                                  end: 1 / Motion.pressScale,
+                                ).chain(CurveTween(curve: Motion.out)),
+                                weight: 1,
+                              ),
+                              TweenSequenceItem(
+                                tween: Tween(
+                                  begin: 1 / Motion.pressScale,
+                                  end: 1.0,
+                                ).chain(CurveTween(curve: Motion.out)),
+                                weight: 1,
+                              ),
+                            ]),
+                          ),
+                    child: TextButton.icon(
+                      onPressed: () => showPairing(context, app),
+                      icon: Icon(
+                        Icons.phone_android,
+                        size: 15,
+                        color: c.signal,
+                      ),
+                      label: Text(
+                        'Pairing requests (${app.pendingPairs.length})',
+                      ),
+                    ),
+                  ),
+                ),
               )
             else
-              ToolButton(
+              tool(
                 'Pair a device',
                 Icons.qr_code,
                 () => showPairing(context, app),
-                dense: true,
               ),
-            ToolButton(
+            tool(
               'Command palette (Ctrl+K)',
               Icons.keyboard_command_key,
               _palette,
-              dense: true,
             ),
-            ToolButton(
+            tool(
               'Settings',
               Icons.settings_outlined,
               () => showSettings(context, app),
-              dense: true,
             ),
             if (window != null) ...[
               const VerticalDivider(indent: 7, endIndent: 7),
-              ToolButton(
-                'Minimize window',
-                Icons.remove,
-                window.minimize,
-                dense: true,
-              ),
-              ToolButton(
+              tool('Minimize window', Icons.remove, window.minimize),
+              tool(
                 _maximized ? 'Restore window' : 'Maximize window',
                 _maximized ? Icons.filter_none : Icons.crop_square,
                 _maximize,
-                dense: true,
               ),
-              ToolButton(
+              tool(
                 _trayIcon != null
                     ? 'Hide the window in the tray. Sessions keep running.'
                     : 'Quit the app. The host keeps running.',
                 Icons.close,
                 _hideOrClose,
-                dense: true,
               ),
             ],
             const SizedBox(width: 4),
@@ -1062,34 +1110,57 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     );
   }
 
+  Widget _fade(Object id, Widget child, {Duration duration = Motion.fade}) =>
+      AnimatedSwitcher(
+        duration: duration,
+        switchInCurve: Curves.ease,
+        switchOutCurve: Curves.ease,
+        layoutBuilder: (current, outgoing) => Stack(
+          alignment: Alignment.centerLeft,
+          children: [
+            for (final old in outgoing)
+              ExcludeFocus(child: IgnorePointer(child: old)),
+            ?current,
+          ],
+        ),
+        child: KeyedSubtree(key: ValueKey(id), child: child),
+      );
+
   Widget _stage(BuildContext context) {
     final primary = app.current;
     if (primary == null) {
-      return EmptyWorkspace(
-        title: app.online
-            ? 'No terminal open'
-            : app.status == LinkStatus.stopped
-            ? 'Host stopped'
-            : 'Connecting to the host',
-        message: app.online
-            ? 'Start a session or open one from the sidebar.'
-            : app.statusDetail ?? 'The host runs your sessions on this PC.',
-        action: app.online
-            ? FilledButton.icon(
-                onPressed: _newTab,
-                icon: const Icon(Icons.add),
-                label: const Text('New session'),
-              )
-            : app.status == LinkStatus.retrying ||
-                  app.status == LinkStatus.stopped ||
-                  app.status == LinkStatus.blocked
-            ? OutlinedButton(
-                onPressed: app.retryNow,
-                child: Text(
-                  app.status == LinkStatus.stopped ? 'Start host' : 'Reconnect',
-                ),
-              )
-            : null,
+      final title = app.online
+          ? 'No terminal open'
+          : app.status == LinkStatus.stopped
+          ? 'Host stopped'
+          : 'Connecting to the host';
+      return _fade(
+        title,
+        EmptyWorkspace(
+          title: title,
+          message: app.online
+              ? 'Start a session or open one from the sidebar.'
+              : app.statusDetail ?? 'The host runs your sessions on this PC.',
+          action: app.online
+              ? FilledButton.icon(
+                  onPressed: _newTab,
+                  icon: const Icon(Icons.add),
+                  label: const Text('New session'),
+                )
+              : app.status == LinkStatus.retrying ||
+                    app.status == LinkStatus.stopped ||
+                    app.status == LinkStatus.blocked
+              ? OutlinedButton(
+                  onPressed: app.retryNow,
+                  child: Text(
+                    app.status == LinkStatus.stopped
+                        ? 'Start host'
+                        : 'Reconnect',
+                  ),
+                )
+              : null,
+        ),
+        duration: Motion.viewFade,
       );
     }
     final second = _full ? null : app.sessions[app.split];
@@ -1246,6 +1317,17 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
       false => 'Not listening on Tailscale',
       null => 'Tailscale status unavailable',
     };
+    final message = !app.online && app.statusDetail != null
+        ? app.statusDetail!
+        : remote;
+    final retry =
+        app.status == LinkStatus.retrying ||
+        app.status == LinkStatus.stopped ||
+        app.status == LinkStatus.blocked;
+    final account = app.hostSupports('claude_account');
+    final action = app.status == LinkStatus.stopped
+        ? 'Start host'
+        : 'Reconnect';
     return Material(
       color: c.deck,
       child: Padding(
@@ -1254,52 +1336,39 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           height: 31,
           child: Row(
             children: [
-              LinkReadout(app),
+              _fade(app.status, LinkReadout(app)),
               const SizedBox(width: 11),
-              if (!app.online && app.statusDetail != null)
-                Expanded(
-                  child: Text(
-                    app.statusDetail!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: c.muted),
-                  ),
-                )
-              else
-                Expanded(
-                  child: Text(
-                    remote,
+              Expanded(
+                child: _fade(
+                  message,
+                  Text(
+                    message,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.muted, fontSize: 12),
                   ),
                 ),
-              if (app.status == LinkStatus.retrying ||
-                  app.status == LinkStatus.stopped ||
-                  app.status == LinkStatus.blocked)
-                TextButton(
-                  onPressed: app.retryNow,
-                  child: Text(
-                    app.status == LinkStatus.stopped
-                        ? 'Start host'
-                        : 'Reconnect',
-                  ),
-                )
-              else if (app.hostSupports('claude_account'))
-                Flexible(
-                  flex: 2,
-                  child: ClaudeAccountReadout(app, compact: true),
-                )
-              else
-                Flexible(
-                  flex: 2,
-                  child: Text(
-                    'Sessions keep running when you close the window.',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.muted, fontSize: 11),
-                  ),
+              ),
+              Flexible(
+                flex: 2,
+                child: _fade(
+                  retry
+                      ? action
+                      : account
+                      ? (app.claudeAccount.state, app.claudeAccount.method)
+                      : 'hint',
+                  retry
+                      ? TextButton(onPressed: app.retryNow, child: Text(action))
+                      : account
+                      ? ClaudeAccountReadout(app, compact: true)
+                      : Text(
+                          'Sessions keep running when you close the window.',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: c.muted, fontSize: 11),
+                        ),
                 ),
+              ),
             ],
           ),
         ),
@@ -1441,9 +1510,86 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     _strip.dispose();
     _guide.dispose();
     _splitProgress.dispose();
+    _pairPulse.dispose();
     _paneKeys.clear();
     _tabKeys.clear();
     _filter.dispose();
+    super.dispose();
+  }
+}
+
+class _TitleFeedback extends StatefulWidget {
+  const _TitleFeedback({required this.child});
+  final Widget child;
+
+  @override
+  State<_TitleFeedback> createState() => _TitleFeedbackState();
+}
+
+class _TitleFeedbackState extends State<_TitleFeedback>
+    with TickerProviderStateMixin {
+  late final _hover = AnimationController(
+    vsync: this,
+    duration: _titleHover,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  late final _press = AnimationController(
+    vsync: this,
+    duration: Motion.press,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final c = DerminalTheme.of(context);
+    final reduced = Motion.reduced(context);
+    return MouseRegion(
+      onEnter: (_) => _hover.forward(),
+      onExit: (_) => _hover.reverse(),
+      child: Listener(
+        onPointerDown: (_) {
+          if (!reduced) _press.forward();
+        },
+        onPointerUp: (_) => _press.reverse(),
+        onPointerCancel: (_) => _press.reverse(),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: FadeTransition(
+                  key: const ValueKey('title-hover'),
+                  opacity: _hover.drive(CurveTween(curve: Curves.ease)),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(c.radius),
+                      color: c.signal.withValues(alpha: .1),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ScaleTransition(
+              scale: reduced
+                  ? kAlwaysCompleteAnimation
+                  : _press.drive(
+                      Tween(
+                        begin: 1.0,
+                        end: Motion.pressScale,
+                      ).chain(CurveTween(curve: Motion.out)),
+                    ),
+              child: widget.child,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _hover.dispose();
+    _press.dispose();
     super.dispose();
   }
 }

@@ -1,9 +1,11 @@
+import 'package:derminal/app_state.dart';
 import 'package:derminal/desktop.dart';
 import 'package:derminal/motion.dart';
 import 'package:derminal/protocol.dart';
 import 'package:derminal/session_tools.dart';
 import 'package:derminal/terminal_pane.dart';
 import 'package:derminal/theme.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -75,6 +77,146 @@ void main() {
       )
       .fold(1.0, (a, f) => a * f.opacity.value);
 
+  testWidgets(
+    'palette opens in one frame from click and shortcut; arrows jump',
+    (tester) async {
+      await _start(tester);
+      for (final click in [true, false]) {
+        if (click) {
+          await tester.tap(find.byTooltip('Command palette (Ctrl+K)'));
+        } else {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        }
+        await tester.pump();
+        final dialog = find.byType(Dialog);
+        expect(ModalRoute.of(tester.element(dialog))!.animation!.value, 1);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          tester
+              .widget<ListTile>(
+                find.widgetWithText(ListTile, 'Find in terminal'),
+              )
+              .selected,
+          isTrue,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(dialog, findsNothing);
+        await tester.pumpAndSettle();
+      }
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  for (final reduced in [false, true]) {
+    testWidgets(
+      'title hover fades, press releases and new pairing pulses once, reduced=$reduced',
+      (tester) async {
+        final host = await _start(
+          tester,
+          motion: reduced ? MotionPreference.reduced : MotionPreference.full,
+        );
+        final button = find.byTooltip('Settings');
+        final pointer = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await pointer.addPointer();
+        addTearDown(pointer.removePointer);
+        final target = tester.getCenter(button);
+        await pointer.moveTo(target);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        final hover = find.byKey(const ValueKey('title-hover'));
+        expect(
+          tester.widgetList<FadeTransition>(hover).map((f) => f.opacity.value),
+          contains(inExclusiveRange(0, 1)),
+        );
+        await tester.pump(const Duration(milliseconds: 51));
+        expect(
+          tester.widgetList<FadeTransition>(hover).map((f) => f.opacity.value),
+          contains(1),
+        );
+        double scale(Finder finder) => tester
+            .widgetList<ScaleTransition>(
+              find.ancestor(of: finder, matching: find.byType(ScaleTransition)),
+            )
+            .fold(1.0, (a, f) => a * f.scale.value);
+        await pointer.down(target);
+        await tester.pump();
+        await tester.pump(Motion.press ~/ 2);
+        expect(
+          scale(button),
+          reduced ? equals(1) : inExclusiveRange(Motion.pressScale, 1),
+        );
+        await pointer.cancel();
+        await tester.pumpAndSettle();
+        expect(scale(button), 1);
+        host.emit('pair_pending', {'requestId': first});
+        await tester.pump(); // Deliver the host event before the first tick.
+        await tester.pump();
+        await tester.pump(Motion.fade ~/ 2);
+        final pairing = find.text('Pairing requests (1)');
+        expect(opacity(tester, pairing), inExclusiveRange(0, 1));
+        expect(scale(pairing), reduced ? equals(1) : greaterThan(1));
+        expect(pairing.hitTestable(), findsOneWidget);
+        await tester.pump(Motion.panel);
+        expect(scale(pairing), 1);
+        expect(opacity(tester, pairing), 1);
+        host.emit('pair_pending', {'requestId': second});
+        await tester.pump();
+        await tester.pump(Motion.fade ~/ 2);
+        expect(scale(find.text('Pairing requests (2)')), 1);
+        await tester.pumpAndSettle();
+        expect(tester.binding.transientCallbackCount, 0);
+      },
+    );
+  }
+
+  testWidgets(
+    'status and empty views cross-fade without moving in reduced motion',
+    (tester) async {
+      final host = await _start(tester, motion: MotionPreference.reduced);
+      host.emit('settings', {'remoteListening': false});
+      await tester.pump(); // Deliver the host event before the first tick.
+      await tester.pump();
+      await tester.pump(Motion.fade ~/ 2);
+      final remote = find.text('Not listening on Tailscale');
+      final old = find.text('Tailscale status unavailable');
+      expect(opacity(tester, remote), inExclusiveRange(0, 1));
+      expect(opacity(tester, old), inExclusiveRange(0, 1));
+      await tester.pump(Motion.fade);
+      expect(old, findsNothing);
+      host.emit('session_removed', {'sid': first});
+      await tester.pumpAndSettle();
+      final empty = find.text('No terminal open');
+      expect(empty, findsOneWidget);
+      host.app.status = LinkStatus.connecting;
+      host.app.resizeSplit(.5);
+      await tester.pump();
+      await tester.pump(Motion.viewFade ~/ 2);
+      final connecting = find.text('Connecting to the host');
+      expect(opacity(tester, empty), inExclusiveRange(0, 1));
+      expect(opacity(tester, connecting), inExclusiveRange(0, 1));
+      final position = tester.getCenter(connecting);
+      await tester.pump(Motion.viewFade);
+      expect(tester.getCenter(connecting), position);
+      expect(empty, findsNothing);
+      host.app.status = LinkStatus.stopped;
+      host.app.resizeSplit(.5);
+      await tester.pump();
+      await tester.pump(Motion.viewFade ~/ 2);
+      expect(opacity(tester, connecting), inExclusiveRange(0, 1));
+      await tester.pump(Motion.viewFade);
+      expect(connecting, findsNothing);
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
   Future<void> chooseSplit(WidgetTester tester, {bool vertical = true}) async {
     await tester.tap(
       find.byTooltip(vertical ? 'Split into columns' : 'Split into rows'),
@@ -121,8 +263,9 @@ void main() {
           expect(host.sent('resize'), isEmpty);
           expect(tester.getRect(panes.first), original);
           final moving = position();
-          if (reduced)
+          if (reduced) {
             expect(opacity(tester, panes.last), inExclusiveRange(0, 1));
+          }
           await tester.pump(duration ~/ 2 + const Duration(milliseconds: 1));
           await tester.pump();
           final end = position();
