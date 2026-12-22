@@ -622,11 +622,15 @@ class _PhoneFade extends StatelessWidget {
     layoutBuilder: (current, previous) => Stack(
       fit: StackFit.passthrough,
       children: [
-        for (final old in previous)
+        for (final page in [...previous, ?current])
           ExcludeFocus(
-            child: ExcludeSemantics(child: IgnorePointer(child: old)),
+            key: page.key,
+            excluding: page != current,
+            child: ExcludeSemantics(
+              excluding: page != current,
+              child: IgnorePointer(ignoring: page != current, child: page),
+            ),
           ),
-        ?current,
       ],
     ),
     // AnimatedSwitcher uses the child's key to retain the outgoing fade.

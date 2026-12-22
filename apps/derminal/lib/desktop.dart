@@ -1131,9 +1131,12 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
         layoutBuilder: (current, outgoing) => Stack(
           alignment: Alignment.centerLeft,
           children: [
-            for (final old in outgoing)
-              ExcludeFocus(child: IgnorePointer(child: old)),
-            ?current,
+            for (final page in [...outgoing, ?current])
+              ExcludeFocus(
+                key: page.key,
+                excluding: page != current,
+                child: IgnorePointer(ignoring: page != current, child: page),
+              ),
           ],
         ),
         child: KeyedSubtree(key: ValueKey(id), child: child),
