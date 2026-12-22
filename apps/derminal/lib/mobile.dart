@@ -265,9 +265,6 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
     TerminalSession handle,
   ) {
     final search = _searchSid == session.sid;
-    final editingLandscape =
-        MediaQuery.orientationOf(context) == Orientation.landscape &&
-        MediaQuery.viewInsetsOf(context).bottom > 0;
     // A host removal retires the controller at the next frame. Don't keep
     // a stale pane alive through a reverse transition.
     return ListenableBuilder(
@@ -275,90 +272,82 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
       builder: (_, child) => app.terminalFor(session.sid) == handle
           ? child!
           : const SizedBox.shrink(),
-      child: Scaffold(
-        appBar: editingLandscape
-            ? null
-            : _top(
-                title: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      session.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    SessionBadge(app: app, session: session),
-                  ],
-                ),
-                leading: const BackButton(),
-                actions: [
-                  ToolButton(
-                    'Find in terminal',
-                    Icons.search,
-                    () => setState(
-                      () => _searchSid = search ? null : session.sid,
-                    ),
-                    selected: search,
+      child: _LandscapeBars(
+        media: MediaQuery.of(context),
+        bars: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _top(
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    session.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  ToolButton(
-                    'Session details',
-                    Icons.info_outline,
-                    () => showDetails(context, app, session),
-                  ),
+                  SessionBadge(app: app, session: session),
                 ],
               ),
-        body: SafeArea(
-          top: editingLandscape,
-          child: Column(
-            children: [
-              if (!app.online && !editingLandscape) _connection(context),
-              _PhoneFade(
-                duration: Motion.fade,
-                child: app.online && app.readOnly && !editingLandscape
-                    ? Material(
-                        color: c.deck,
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 4,
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.visibility_outlined, size: 16),
-                              SizedBox(width: 7),
-                              Expanded(child: Text('Read-only device')),
-                            ],
-                          ),
+              leading: const BackButton(),
+              actions: [
+                ToolButton(
+                  'Find in terminal',
+                  Icons.search,
+                  () =>
+                      setState(() => _searchSid = search ? null : session.sid),
+                  selected: search,
+                ),
+                ToolButton(
+                  'Session details',
+                  Icons.info_outline,
+                  () => showDetails(context, app, session),
+                ),
+              ],
+            ),
+            if (!app.online) _connection(context),
+            _PhoneFade(
+              duration: Motion.fade,
+              child: app.online && app.readOnly
+                  ? Material(
+                      color: c.deck,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 4,
                         ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-              if (!session.status.hasExitResult &&
-                  canResumeSession(app, session) &&
-                  !editingLandscape)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: () => resumeSession(app, session),
-                    icon: const Icon(Icons.restart_alt),
-                    label: const Text('Resume conversation'),
-                  ),
-                ),
-              Expanded(
-                child: TerminalPane(
-                  key: ValueKey(session.sid),
-                  app: app,
-                  session: session,
-                  handle: handle,
-                  mobile: true,
-                  search: search,
-                  openSearch: () => setState(() => _searchSid = session.sid),
-                  closeSearch: () => setState(() => _searchSid = null),
+                        child: Row(
+                          children: [
+                            Icon(Icons.visibility_outlined, size: 16),
+                            SizedBox(width: 7),
+                            Expanded(child: Text('Read-only device')),
+                          ],
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            if (!session.status.hasExitResult && canResumeSession(app, session))
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: () => resumeSession(app, session),
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('Resume conversation'),
                 ),
               ),
-            ],
-          ),
+          ],
+        ),
+        pane: TerminalPane(
+          key: ValueKey(session.sid),
+          app: app,
+          session: session,
+          handle: handle,
+          mobile: true,
+          search: search,
+          openSearch: () => setState(() => _searchSid = session.sid),
+          closeSearch: () => setState(() => _searchSid = null),
         ),
       ),
     );
@@ -598,6 +587,96 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
         ),
       ),
     );
+  }
+}
+
+/// Keep the old keyboard inset and bar space together until the fade ends.
+/// Returning bars paint over the editing viewport, then take their space once.
+class _LandscapeBars extends StatefulWidget {
+  const _LandscapeBars({
+    required this.media,
+    required this.bars,
+    required this.pane,
+  });
+
+  final MediaQueryData media;
+  final Widget bars;
+  final Widget pane;
+
+  bool get editing =>
+      media.orientation == Orientation.landscape && media.viewInsets.bottom > 0;
+
+  @override
+  State<_LandscapeBars> createState() => _LandscapeBarsState();
+}
+
+class _LandscapeBarsState extends State<_LandscapeBars>
+    with SingleTickerProviderStateMixin {
+  final _bars = GlobalKey();
+  late bool _editing = widget.editing;
+  late MediaQueryData _layout = widget.media;
+  late final _fade =
+      AnimationController(
+        vsync: this,
+        duration: Motion.fade,
+        value: widget.editing ? 0 : 1,
+      )..addStatusListener((status) {
+        if (status.isCompleted || status.isDismissed) {
+          setState(() {
+            _editing = widget.editing;
+            _layout = widget.media;
+          });
+        }
+      });
+
+  @override
+  void didUpdateWidget(_LandscapeBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.editing != oldWidget.editing) {
+      if (widget.editing) {
+        _fade.reverse();
+      } else {
+        _fade.forward();
+      }
+    }
+    if (!_fade.isAnimating) _layout = widget.media;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bars = FadeTransition(
+      key: _bars,
+      opacity: _fade.drive(CurveTween(curve: Curves.ease)),
+      child: IgnorePointer(ignoring: widget.editing, child: widget.bars),
+    );
+    return MediaQuery(
+      data: widget.media.copyWith(
+        viewInsets: _layout.viewInsets,
+        padding: _layout.padding,
+      ),
+      child: Scaffold(
+        body: SafeArea(
+          child: Stack(
+            children: [
+              Column(
+                children: [
+                  if (!_editing) bars,
+                  Expanded(child: widget.pane),
+                ],
+              ),
+              if (_editing && !_fade.isDismissed)
+                Positioned(top: 0, left: 0, right: 0, child: bars),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _fade.dispose();
+    super.dispose();
   }
 }
 
