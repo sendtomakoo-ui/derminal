@@ -688,6 +688,14 @@ void main() {
     await _tapKeyboard(tester, 'Terminal keyboard settings');
     await tester.pumpAndSettle();
     await _chooseKeyboardOption(tester, 'keyboard-size', '64 dp');
+    final bindings = find.byType(ListView);
+    await tester.scrollUntilVisible(
+      _keyboardTooltip('Remap Escape'),
+      120,
+      scrollable: find
+          .descendant(of: bindings, matching: find.byType(Scrollable))
+          .first,
+    );
     await _tapKeyboard(tester, 'Remap Escape');
     await tester.pumpAndSettle();
     await tester.tap(find.text('Send custom text'));
@@ -705,7 +713,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add selected key'));
     await tester.pumpAndSettle();
-    expect(find.byTooltip('Remap Escape'), findsNWidgets(2));
+    // The original and the appended key need not be mounted together.
+    expect(find.text('Escape (custom text)'), findsOneWidget);
+    await tester.drag(bindings, const Offset(0, -4000));
+    await tester.pumpAndSettle();
+    expect(find.text('Escape'), findsOneWidget);
     await tester.ensureVisible(find.byTooltip('Remove Escape').last);
     await tester.tap(find.byTooltip('Remove Escape').last);
     await tester.pump();

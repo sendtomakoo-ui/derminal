@@ -368,133 +368,135 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
       appBar: AppBar(title: const Text('Terminal keyboard settings')),
       body: SafeArea(
         bottom: false,
-        child: SingleChildScrollView(
+        child: ListView.builder(
           padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _picker(
-                'keyboard-preset',
-                'Preset',
-                _draft.preset,
-                KeyboardPreset.values,
-                (preset) => preset.label,
-                (preset) => setState(() {
-                  _draft = _draft.copyWith(preset: preset);
-                  _layer = preset == KeyboardPreset.terminal
-                      ? KeyboardLayer.core
-                      : KeyboardLayer.letters;
-                }),
-              ),
-              _picker(
-                'keyboard-size',
-                'Key size',
-                _draft.keySize,
-                KeyboardPreferences.sizes,
-                (size) => '$size dp',
-                (size) =>
-                    setState(() => _draft = _draft.copyWith(keySize: size)),
-              ),
-              SwitchListTile(
-                title: const Text('Sticky modifiers'),
-                subtitle: const Text(
-                  'A tap locks the modifier instead of arming it for one key.',
-                ),
-                value: _draft.sticky,
-                onChanged: (value) =>
-                    setState(() => _draft = _draft.copyWith(sticky: value)),
-              ),
-              SwitchListTile(
-                title: const Text('Backspace sends BS'),
-                subtitle: const Text('Off: DEL (0x7F). On: BS (0x08).'),
-                value: _draft.backspaceIsBs,
-                onChanged: (value) => setState(
-                  () => _draft = _draft.copyWith(backspaceIsBs: value),
-                ),
-              ),
-              SwitchListTile(
-                title: const Text('Repeat held keys'),
-                subtitle: const Text('Arrows, Backspace, and Delete'),
-                value: _draft.repeat,
-                onChanged: (value) =>
-                    setState(() => _draft = _draft.copyWith(repeat: value)),
-              ),
-              _picker(
-                'keyboard-edit-layer',
-                'Edit keys on layer',
-                _layer,
-                [
-                  for (final layer in KeyboardLayer.values)
-                    if (_draft.preset == KeyboardPreset.terminal ||
-                        layer != KeyboardLayer.core)
-                      layer,
-                ],
-                (layer) => layer.label,
-                (layer) => setState(() => _layer = layer),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: keys.length < KeyboardPreferences.maxKeys
-                      ? () => _editKey()
-                      : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Add key'),
-                ),
-              ),
-              for (final (index, binding) in keys.indexed)
-                FocusTraversalGroup(
-                  policy: ReadingOrderTraversalPolicy(),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          binding.custom != null
-                              ? '${binding.key.spokenName} (custom text)'
-                              : binding.mapped != null
-                              ? '${binding.key.spokenName} → ${binding.target.spokenName}'
-                              : binding.key.spokenName,
-                        ),
-                      ),
-                      _action(
-                        Icons.edit,
-                        'Remap ${binding.key.spokenName}',
-                        () => _editKey(index),
-                      ),
-                      _action(
-                        Icons.arrow_upward,
-                        'Move ${binding.key.spokenName} up',
-                        index == 0
-                            ? null
-                            : () => _editKeys(
-                                (keys) => keys.insert(
-                                  index - 1,
-                                  keys.removeAt(index),
-                                ),
-                              ),
-                      ),
-                      _action(
-                        Icons.arrow_downward,
-                        'Move ${binding.key.spokenName} down',
-                        index + 1 == keys.length
-                            ? null
-                            : () => _editKeys(
-                                (keys) => keys.insert(
-                                  index + 1,
-                                  keys.removeAt(index),
-                                ),
-                              ),
-                      ),
-                      _action(
-                        Icons.remove_circle_outline,
-                        'Remove ${binding.key.spokenName}',
-                        () => _editKeys((keys) => keys.removeAt(index)),
-                      ),
-                    ],
+          itemCount: keys.length + 1,
+          itemBuilder: (_, row) {
+            if (row == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _picker(
+                    'keyboard-preset',
+                    'Preset',
+                    _draft.preset,
+                    KeyboardPreset.values,
+                    (preset) => preset.label,
+                    (preset) => setState(() {
+                      _draft = _draft.copyWith(preset: preset);
+                      _layer = preset == KeyboardPreset.terminal
+                          ? KeyboardLayer.core
+                          : KeyboardLayer.letters;
+                    }),
                   ),
-                ),
-            ],
-          ),
+                  _picker(
+                    'keyboard-size',
+                    'Key size',
+                    _draft.keySize,
+                    KeyboardPreferences.sizes,
+                    (size) => '$size dp',
+                    (size) =>
+                        setState(() => _draft = _draft.copyWith(keySize: size)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Sticky modifiers'),
+                    subtitle: const Text(
+                      'A tap locks the modifier instead of arming it for one key.',
+                    ),
+                    value: _draft.sticky,
+                    onChanged: (value) =>
+                        setState(() => _draft = _draft.copyWith(sticky: value)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Backspace sends BS'),
+                    subtitle: const Text('Off: DEL (0x7F). On: BS (0x08).'),
+                    value: _draft.backspaceIsBs,
+                    onChanged: (value) => setState(
+                      () => _draft = _draft.copyWith(backspaceIsBs: value),
+                    ),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Repeat held keys'),
+                    subtitle: const Text('Arrows, Backspace, and Delete'),
+                    value: _draft.repeat,
+                    onChanged: (value) =>
+                        setState(() => _draft = _draft.copyWith(repeat: value)),
+                  ),
+                  _picker(
+                    'keyboard-edit-layer',
+                    'Edit keys on layer',
+                    _layer,
+                    [
+                      for (final layer in KeyboardLayer.values)
+                        if (_draft.preset == KeyboardPreset.terminal ||
+                            layer != KeyboardLayer.core)
+                          layer,
+                    ],
+                    (layer) => layer.label,
+                    (layer) => setState(() => _layer = layer),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: keys.length < KeyboardPreferences.maxKeys
+                          ? () => _editKey()
+                          : null,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Add key'),
+                    ),
+                  ),
+                ],
+              );
+            }
+            final index = row - 1;
+            final binding = keys[index];
+            return FocusTraversalGroup(
+              policy: ReadingOrderTraversalPolicy(),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      binding.custom != null
+                          ? '${binding.key.spokenName} (custom text)'
+                          : binding.mapped != null
+                          ? '${binding.key.spokenName} → ${binding.target.spokenName}'
+                          : binding.key.spokenName,
+                    ),
+                  ),
+                  _action(
+                    Icons.edit,
+                    'Remap ${binding.key.spokenName}',
+                    () => _editKey(index),
+                  ),
+                  _action(
+                    Icons.arrow_upward,
+                    'Move ${binding.key.spokenName} up',
+                    index == 0
+                        ? null
+                        : () => _editKeys(
+                            (keys) =>
+                                keys.insert(index - 1, keys.removeAt(index)),
+                          ),
+                  ),
+                  _action(
+                    Icons.arrow_downward,
+                    'Move ${binding.key.spokenName} down',
+                    index + 1 == keys.length
+                        ? null
+                        : () => _editKeys(
+                            (keys) =>
+                                keys.insert(index + 1, keys.removeAt(index)),
+                          ),
+                  ),
+                  _action(
+                    Icons.remove_circle_outline,
+                    'Remove ${binding.key.spokenName}',
+                    () => _editKeys((keys) => keys.removeAt(index)),
+                  ),
+                ],
+              ),
+            );
+          },
         ),
       ),
       bottomNavigationBar: SafeArea(

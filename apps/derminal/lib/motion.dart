@@ -1,0 +1,67 @@
+import 'package:material_ui/material_ui.dart';
+
+enum MotionPreference {
+  system('Follow system'),
+  full('Full'),
+  reduced('Reduced');
+
+  const MotionPreference(this.label);
+  final String label;
+}
+
+/// Above the navigator so routes and overlays share the device preference.
+class Motion extends InheritedWidget {
+  const Motion({super.key, required this.preference, required super.child});
+  final MotionPreference preference;
+
+  static bool reduced(BuildContext context) => switch (context
+      .dependOnInheritedWidgetOfExactType<Motion>()
+      ?.preference) {
+    MotionPreference.full => false,
+    MotionPreference.reduced => true,
+    _ => MediaQuery.disableAnimationsOf(context),
+  };
+
+  @override
+  bool updateShouldNotify(Motion oldWidget) =>
+      preference != oldWidget.preference;
+
+  static const out = Cubic(.23, 1, .32, 1);
+  static const inOut = Cubic(.77, 0, .175, 1);
+  static const drawer = Cubic(.32, .72, 0, 1);
+  static const pressScale = .97;
+  static const tooltipScale = .97;
+  static const menuScale = .95;
+  static const dialogScale = .96;
+  static const press = Duration(milliseconds: 120);
+  static const tooltip = Duration(milliseconds: 125);
+  static const menu = Duration(milliseconds: 160);
+  static const dialog = Duration(milliseconds: 220);
+  static const dialogExit = Duration(milliseconds: 160);
+  static const panel = Duration(milliseconds: 240);
+  static const tab = Duration(milliseconds: 250);
+  static const snackbar = Duration(milliseconds: 300);
+  static const page = Duration(milliseconds: 320);
+  static const fade = Duration(milliseconds: 120);
+  static const viewFade = Duration(milliseconds: 200);
+  static const sheetRelease = Duration(milliseconds: 500);
+  static const sheetBounce = .2;
+  static final sheetSpring = SpringDescription.withDurationAndBounce(
+    duration: sheetRelease,
+    bounce: sheetBounce,
+  );
+
+  static const tooltipStyle = AnimationStyle(duration: tooltip, curve: out);
+  static const menuStyle = AnimationStyle(duration: menu, curve: out);
+  static const dialogStyle = AnimationStyle(
+    duration: dialog,
+    reverseDuration: dialogExit,
+    curve: out,
+  );
+  static const panelStyle = AnimationStyle(duration: panel, curve: drawer);
+  static const snackbarStyle = AnimationStyle(
+    duration: snackbar,
+    curve: Curves.ease,
+  );
+  static const sheetStyle = AnimationStyle(duration: page, curve: drawer);
+}
