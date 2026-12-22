@@ -66,9 +66,11 @@ Clients store terminal text size separately in local preferences. On upgrade the
 
 The host checks `~/.claude/sessions/<pid>.json` against live processes. DERMINAL lists up to 256 external sessions but cannot attach to their consoles. For saved conversations, it considers the 128 newest inactive files in `~/.claude/projects/*/*.jsonl`. Discovery is not limited to approved folders. Even a read-only phone can request the list, including folder names and first prompt previews.
 
-Disconnecting a client does not stop the terminal. Stopping the host does. On restart the host retains session metadata in SQLite and marks previously live sessions `disconnected`. Resuming from a PowerShell session uses `powershell_resume` to open a new shell. Resuming from **Saved conversations** starts Claude directly. A successful process launch replaces exited history entries but leaves an open shell intact.
+Disconnecting a client does not stop the terminal. Stopping the host does. On restart the host retains session metadata in SQLite and marks previously live sessions `disconnected`.
 
-The host rejects a known live conversation ID. It reserves the requested ID before the first start hook and releases it if the monitor sees only PowerShell, so a failed resume can be retried. A slow profile can look like a failed resume. Two quick requests can then open the same conversation twice. After Claude exits, the shell's last conversation ID is historical and no longer blocks discovery or resume.
+Resuming from **Saved conversations** starts Claude directly and replaces inactive cards for that conversation after launch. Resuming from a PowerShell session uses `powershell_resume` to open a new shell. The host keeps the old card until `SessionStart` confirms the requested conversation. Without hooks, it waits for the resume command's start signal and a detected Claude process. Neither path closes an open shell.
+
+The host reserves the requested conversation ID while PowerShell loads its profile. Seeing only PowerShell during startup does not release the reservation. The resume command signals its return even on failure. After a confirmed start, `SessionEnd` or a transition from Claude back to PowerShell also releases the ID. The shell keeps its last conversation ID for history. If startup is interrupted before the command runs or PowerShell blocks the return signal, you may need to close the new shell before retrying.
 
 ## Networking and security
 
