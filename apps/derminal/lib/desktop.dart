@@ -6,6 +6,7 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 import 'package:window_manager/window_manager.dart' as wm;
 
 import 'app_state.dart';
+import 'panel_slide.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
 import 'terminal_pane.dart';
@@ -993,9 +994,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     final pane = _stage(context);
     final sidebarRight =
         DerminalTheme.of(context).layout.sidebarSide == SidebarSide.right;
-    final details = _details && MediaQuery.sizeOf(context).width >= 1040
+    final details = MediaQuery.sizeOf(context).width >= 1040
         ? app.current
         : null;
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    final instant =
+        keys.contains(LogicalKeyboardKey.enter) ||
+        keys.contains(LogicalKeyboardKey.numpadEnter) ||
+        keys.contains(LogicalKeyboardKey.space);
     return Scaffold(
       body: Focus(
         autofocus: true,
@@ -1007,69 +1013,83 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   _titleBar(context),
                   const Divider(),
                   Expanded(
-                    child: Row(
-                      children: [
-                        if (_sidebar && !sidebarRight) ...[
-                          _sidebarPanel(context),
-                          const VerticalDivider(),
-                        ],
-                        Expanded(
-                          child: Column(
-                            children: [
-                              _tabs(context),
-                              const Divider(),
-                              Expanded(child: pane),
-                            ],
-                          ),
-                        ),
-                        if (_sidebar && sidebarRight) ...[
-                          const VerticalDivider(),
-                          _sidebarPanel(context),
-                        ],
-                        if (details != null) ...[
-                          const VerticalDivider(),
-                          SizedBox(
-                            width: 250,
-                            child: Column(
-                              children: [
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    3,
-                                    3,
-                                    3,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Expanded(
-                                        child: Text(
-                                          'Session details',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
+                    child: PanelSlide(
+                      open: _details && details != null,
+                      extent: 251,
+                      instant: instant || details == null,
+                      onSettled: _revealTab,
+                      panel: Material(
+                        color: DerminalTheme.of(context).ink,
+                        child: Row(
+                          children: [
+                            const VerticalDivider(width: 1),
+                            if (details != null)
+                              SizedBox(
+                                width: 250,
+                                child: Column(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        12,
+                                        3,
+                                        3,
+                                        3,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          const Expanded(
+                                            child: Text(
+                                              'Session details',
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
                                           ),
-                                        ),
+                                          ToolButton(
+                                            'Hide session details',
+                                            Icons.close,
+                                            () => setState(
+                                              () => _details = false,
+                                            ),
+                                            dense: true,
+                                          ),
+                                        ],
                                       ),
-                                      ToolButton(
-                                        'Hide session details',
-                                        Icons.close,
-                                        () => setState(() => _details = false),
-                                        dense: true,
+                                    ),
+                                    const Divider(),
+                                    Expanded(
+                                      child: SessionDetails(
+                                        app: app,
+                                        session: details,
                                       ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
-                                const Divider(),
-                                Expanded(
-                                  child: SessionDetails(
-                                    app: app,
-                                    session: details,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
+                              ),
+                          ],
+                        ),
+                      ),
+                      child: PanelSlide(
+                        open: _sidebar,
+                        left: !sidebarRight,
+                        extent: 226,
+                        instant: instant,
+                        onSettled: _revealTab,
+                        panel: Row(
+                          children: [
+                            if (sidebarRight) const VerticalDivider(width: 1),
+                            _sidebarPanel(context),
+                            if (!sidebarRight) const VerticalDivider(width: 1),
+                          ],
+                        ),
+                        child: Column(
+                          children: [
+                            _tabs(context),
+                            const Divider(),
+                            Expanded(child: pane),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                   const Divider(),
