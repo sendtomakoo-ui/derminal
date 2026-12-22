@@ -225,6 +225,7 @@ internal sealed class SessionManager
             {
                 ControllerName = ControllerName(client),
                 ActiveClaudeId = resume ?? claudeId,
+                Resuming = powerShell && resume is not null,
                 ChosenTitle = chosenTitle,
             };
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
@@ -237,11 +238,10 @@ internal sealed class SessionManager
                 // actually returns, even if Claude never starts or exits between two process polls.
                 const string prefix = "-Command \"";
                 int index = launch.CommandLine.IndexOf(prefix, StringComparison.Ordinal);
-                if (powerShell && resume is not null && index >= 0)
+                if (terminal.Resuming && index >= 0)
                 {
                     string name = $@"Local\DERMINAL-{sid:N}";
                     returned = new EventWaitHandle(false, EventResetMode.ManualReset, name);
-                    terminal.Resuming = true;
                     launch.CommandLine = launch.CommandLine[..^1].Insert(index + prefix.Length, "try { ") +
                         $" }} finally {{ & {{ $e = [Threading.EventWaitHandle]::OpenExisting('{name}'); [void]$e.Set(); $e.Dispose() }} }}\"";
                 }
@@ -268,17 +268,23 @@ internal sealed class SessionManager
             _terminals.Add(sid, terminal);
             _store.Audit("control_taken", client.DeviceId, sid, client.Ip);
             Changed?.Invoke(WithTerminalState(item));
-            if (previous is not null)
+            // PowerShell can survive a failed resume. Keep the old output until Claude starts.
+            if (!powerShell && previous?.ClaudeSessionId is Guid resumed)
             {
-                // A shell can retain the last conversation ID after Claude exits. Keep that shell.
-                foreach (var old in _items.Values.Where(i => i.ClaudeSessionId == resume && !HookStatus.IsLive(i.Status)).ToArray())
-                {
-                    Remove(old.Sid);
-                }
+                RemoveInactiveCards(resumed);
             }
 
             terminal.Watch = ObserveExitAsync(sid, terminal, powerShell, returned);
             return (sid, null);
+        }
+    }
+
+    private void RemoveInactiveCards(Guid conversation)
+    {
+        // A live shell may retain the last conversation ID even after Claude exits.
+        foreach (var old in _items.Values.Where(i => i.ClaudeSessionId == conversation && !HookStatus.IsLive(i.Status)).ToArray())
+        {
+            Remove(old.Sid);
         }
     }
 
@@ -329,6 +335,11 @@ internal sealed class SessionManager
                         terminal.ChosenTitle = stored.Local;
                         item = item with { Title = chosen ?? found?.Title ?? Path.GetFileName(item.Cwd) };
                     }
+                }
+
+                if (terminal.Resuming && item.ClaudeSessionId is null)
+                {
+                    RemoveInactiveCards(claudeId);
                 }
 
                 terminal.ActiveClaudeId = claudeId;
@@ -722,6 +733,11 @@ internal sealed class SessionManager
                         if (finished && !terminal.Resuming)
                         {
                             return; // SessionEnd already released it; a new conversation may be running.
+                        }
+
+                        if (activity == "claude" && terminal.Resuming && terminal.HookToken.Length == 0 && terminal.ActiveClaudeId is Guid resumed)
+                        {
+                            RemoveInactiveCards(resumed);
                         }
 
                         bool returnedToShell = finished || (activity == "powershell" && terminal.Activity == "claude");
