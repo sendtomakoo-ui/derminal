@@ -12,8 +12,13 @@ import 'terminal_pane.dart';
 import 'theme.dart';
 
 class DesktopWorkspace extends StatefulWidget {
-  const DesktopWorkspace({super.key, required this.app});
+  const DesktopWorkspace({
+    super.key,
+    required this.app,
+    this.manageWindow = true,
+  });
   final AppState app;
+  final bool manageWindow;
 
   @override
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
@@ -46,7 +51,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_trackPane);
-    _attachWindow();
+    if (widget.manageWindow) _attachWindow();
     app.addListener(_updateStopItem);
     _updateStopItem();
   }
