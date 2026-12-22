@@ -6,6 +6,98 @@ import 'package:xterm/xterm.dart';
 import 'motion_terminal_test.dart' show above, startPane;
 
 void main() {
+  testWidgets(
+    'only covered hits at scroll origin override the cursor, preserving IME',
+    (tester) async {
+      final search = ValueNotifier(true);
+      final host = await startPane(tester, search: search);
+      final terminal = host.app.currentTerminal!.terminal;
+      terminal.write(
+        'needle\r\nneedle\r\n${'row\r\n' * 6}needle\r\n${'row\r\n' * 80}',
+      );
+      await tester.pump(Motion.viewFade);
+      final view = find.byType(TerminalView);
+      final scroll = tester.widget<TerminalView>(view).scrollController!;
+      final rect = tester.getRect(view);
+      final field = find.byType(TextField);
+      final state = tester.state(field);
+      const value = TextEditingValue(
+        text: 'needle',
+        selection: TextSelection(baseOffset: 2, extentOffset: 5),
+        composing: TextRange(start: 1, end: 6),
+      );
+      await tester.showKeyboard(field);
+      tester.testTextInput.updateEditingValue(value);
+      await tester.pump(Motion.viewFade);
+      await tester.pumpAndSettle();
+      void check({required bool below}) {
+        final y = tester.getCenter(field).dy;
+        expect(
+          y,
+          below ? greaterThan(rect.center.dy) : lessThan(rect.center.dy),
+        );
+        expect(tester.state(field), same(state));
+        final input = tester.widget<TextField>(field);
+        expect(input.controller!.value, value);
+        expect(input.focusNode!.hasFocus, isTrue);
+        expect(tester.testTextInput.isVisible, isTrue);
+        expect(tester.getRect(view), rect);
+        expect(host.sent('resize'), isEmpty);
+      }
+
+      expect(scroll.offset, 0);
+      expect(find.text('3/3'), findsOneWidget);
+      check(below: false);
+      await tester.tap(find.byTooltip('Previous match'));
+      await tester.pump();
+      expect(find.text('2/3'), findsOneWidget);
+      check(below: true);
+      scroll.jumpTo(10);
+      await tester.pump();
+      check(below: false);
+      scroll.jumpTo(0);
+      await tester.pump();
+      check(below: true);
+      terminal.write('\x1b[1;1H');
+      await tester.pump(Motion.viewFade);
+      check(below: true);
+      terminal.write('\x1b[999;1Hmore\r\n');
+      await tester.pump(Motion.viewFade);
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(find.text('2/3'), findsOneWidget);
+      check(below: true);
+      await tester.tap(find.byTooltip('Next match'));
+      await tester.pump();
+      check(below: false);
+      search.value = false;
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  testWidgets('a short pane keeps the cursor placement if neither edge fits', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(600, 70);
+    addTearDown(tester.view.reset);
+    final search = ValueNotifier(true);
+    final host = await startPane(tester, search: search);
+    host.app.currentTerminal!.terminal.write('needle\r\n${'row\r\n' * 50}');
+    await tester.pump(Motion.viewFade);
+    final field = find.byType(TextField);
+    final before = tester.getTopLeft(field);
+    await tester.enterText(field, 'needle');
+    await tester.pump(Motion.viewFade);
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    expect(tester.getTopLeft(field), before);
+    expect(host.sent('resize'), isEmpty);
+    search.value = false;
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('search leaves the first history row readable without resizing', (
     tester,
   ) async {
