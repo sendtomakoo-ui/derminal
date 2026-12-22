@@ -92,6 +92,99 @@ class _ButtonMenuStyle extends AnimationStyle {
   Duration get duration => Motion.fromKeyboard ? Duration.zero : Motion.menu;
 }
 
+/// Keep Material's full-page semantics and typed results, but not its stock
+/// transition (including the delegated transition on the page underneath).
+class EditorPageRoute<T> extends MaterialPageRoute<T> {
+  EditorPageRoute({required super.builder, this.desktop = false});
+
+  final bool desktop;
+  final _instant = Motion.fromKeyboard;
+  late final _back = _EditorBack(this);
+
+  Duration get _duration => desktop ? Motion.viewFade : Motion.page;
+
+  @override
+  Duration get transitionDuration => _instant ? Duration.zero : _duration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      Motion.fromKeyboard ? Duration.zero : _duration;
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition => null;
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => desktop || Motion.reduced(context)
+      ? FadeTransition(
+          opacity: animation.drive(CurveTween(curve: Curves.ease)),
+          child: child,
+        )
+      : SlideTransition(
+          position: animation.drive(
+            Tween(
+              begin: const Offset(1, 0),
+              end: Offset.zero,
+            ).chain(CurveTween(curve: Motion.drawer)),
+          ),
+          child: child,
+        );
+
+  @override
+  void install() {
+    super.install();
+    if (!desktop) WidgetsBinding.instance.addObserver(_back);
+  }
+
+  @override
+  void dispose() {
+    if (!desktop) WidgetsBinding.instance.removeObserver(_back);
+    super.dispose();
+  }
+}
+
+// Material's predictive-back listener lives in the transition we replaced.
+class _EditorBack with WidgetsBindingObserver {
+  _EditorBack(this.route);
+  final PageRoute<dynamic> route;
+
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent event) {
+    if (event.isButtonEvent ||
+        !route.isCurrent ||
+        !route.popGestureEnabled ||
+        ModalRoute.of(route.navigator!.context)?.isCurrent == false) {
+      return false;
+    }
+    route.handleStartBackGesture(progress: 1 - event.progress);
+    return true;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress(PredictiveBackEvent event) =>
+      route.handleUpdateBackGestureProgress(progress: 1 - event.progress);
+
+  @override
+  void handleCancelBackGesture() => route.handleCancelBackGesture();
+
+  @override
+  void handleCommitBackGesture() {
+    // Flutter's stock commit restarts the reverse from 1. Pop from the
+    // gesture's current position instead, without bypassing a new draft.
+    if (!route.isCurrent || route.popDisposition != RoutePopDisposition.pop) {
+      route.handleCancelBackGesture();
+      return;
+    }
+    route.navigator!
+      ..pop()
+      ..didStopUserGesture();
+  }
+}
+
 /// Every dialog except the command palette. Reduced motion keeps only the fade.
 Future<T?> appDialog<T>({
   required BuildContext context,

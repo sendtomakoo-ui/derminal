@@ -332,7 +332,7 @@ class _TerminalKeyboardState extends State<TerminalKeyboard>
   Future<void> _settings() async {
     _release();
     final prefs = await Navigator.of(context).push<KeyboardPreferences>(
-      MaterialPageRoute(
+      EditorPageRoute(
         builder: (_) => KeyboardSettingsScreen(preferences: _prefs),
       ),
     );

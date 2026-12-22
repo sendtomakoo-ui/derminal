@@ -1325,7 +1325,10 @@ class _SettingsState extends State<_Settings>
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(builder: (_) => ThemeEditorPage(app: app)),
+            EditorPageRoute(
+              desktop: app.desktop,
+              builder: (_) => ThemeEditorPage(app: app),
+            ),
           ),
         ),
         if (app.desktop && app.hostSupports('claude_account'))
