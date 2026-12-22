@@ -1497,7 +1497,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     );
     final edge = BorderSide(color: c.rule);
     final pills = c.layout.headerStyle == HeaderStyle.pills;
-    return Column(
+    final content = Column(
       children: [
         Stack(
           children: [
@@ -1699,6 +1699,17 @@ class _TerminalPaneState extends State<TerminalPane> {
             ),
           ),
       ],
+    );
+    return ColoredBox(
+      color: c.deck,
+      child: Padding(
+        // Desktop allocates the outside and split gutters in the workspace.
+        padding: EdgeInsets.all(widget.mobile ? c.paneGutter : 0),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(c.radius),
+          child: ColoredBox(color: c.ink, child: content),
+        ),
+      ),
     );
   }
 

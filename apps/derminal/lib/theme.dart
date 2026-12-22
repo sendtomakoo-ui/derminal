@@ -147,7 +147,10 @@ ThemeData derminalTheme({
     borderSide: BorderSide(color: s.border),
     borderRadius: radius,
   );
+  final shadow = Colors.black.withValues(alpha: .25);
   final menu = MenuStyle(
+    elevation: const WidgetStatePropertyAll(6),
+    shadowColor: WidgetStatePropertyAll(shadow),
     backgroundColor: WidgetStatePropertyAll(s.surface),
     surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
     shape: WidgetStatePropertyAll(outlined),
@@ -210,11 +213,15 @@ ThemeData derminalTheme({
     menuBarTheme: MenuBarThemeData(style: menu),
     dropdownMenuTheme: DropdownMenuThemeData(menuStyle: menu),
     popupMenuTheme: PopupMenuThemeData(
+      elevation: 6,
+      shadowColor: shadow,
       color: s.surface,
       shape: outlined,
       surfaceTintColor: Colors.transparent,
     ),
     dialogTheme: DialogThemeData(
+      elevation: 6,
+      shadowColor: shadow,
       backgroundColor: s.surface,
       surfaceTintColor: Colors.transparent,
       shape: outlined,
