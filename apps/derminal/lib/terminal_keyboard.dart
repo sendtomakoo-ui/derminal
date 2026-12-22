@@ -50,11 +50,14 @@ class _ComposeController extends AnimationController {
       : super.forward(from: from);
 
   @override
-  TickerFuture reverse({double? from}) => from == null && value > 0 && value < 1
-      ? animateBackWith(
-          SpringSimulation(Motion.sheetSpring, value, 0, 0, snapToEnd: true),
-        )
-      : super.reverse(from: from);
+  TickerFuture reverse({double? from}) {
+    if (Motion.fromKeyboard) return animateBack(0, duration: Duration.zero);
+    return from == null && value > 0 && value < 1
+        ? animateBackWith(
+            SpringSimulation(Motion.sheetSpring, value, 0, 0, snapToEnd: true),
+          )
+        : super.reverse(from: from);
+  }
 }
 
 /// Both bars occupy the overlay, never the terminal's layout.

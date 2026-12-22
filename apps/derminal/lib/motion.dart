@@ -157,6 +157,8 @@ class _EditorBack with WidgetsBindingObserver {
     if (event.isButtonEvent ||
         !route.isCurrent ||
         !route.popGestureEnabled ||
+        // The lock screen excludes focus on the entire navigator.
+        !route.navigator!.focusNode.canRequestFocus ||
         ModalRoute.of(route.navigator!.context)?.isCurrent == false) {
       return false;
     }
@@ -173,6 +175,12 @@ class _EditorBack with WidgetsBindingObserver {
 
   @override
   void handleCommitBackGesture() {
+    // A gesture claimed before lock won't fall back to didPopRoute.
+    if (!route.navigator!.focusNode.canRequestFocus) {
+      route.handleCancelBackGesture();
+      SystemNavigator.pop();
+      return;
+    }
     // Flutter's stock commit restarts the reverse from 1. Pop from the
     // gesture's current position instead, without bypassing a new draft.
     if (!route.isCurrent || route.popDisposition != RoutePopDisposition.pop) {

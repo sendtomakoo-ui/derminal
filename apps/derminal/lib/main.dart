@@ -93,6 +93,15 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
     });
   }
 
+  // This observer precedes MaterialApp's navigator. Back must leave the lock
+  // screen without popping even a dialog or editor on the hidden stack.
+  @override
+  Future<bool> didPopRoute() async {
+    if (!_app.locked || _app.desktop) return false;
+    await SystemNavigator.pop();
+    return true;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _app.setServiceLifecycle(state);
