@@ -293,7 +293,7 @@ enum SessionStatus {
   };
 
   bool get hasExitResult => this == completed || this == error;
-  bool get needsCloseConfirmation => this == working || this == approval;
+  bool get needsCloseConfirmation => isLive;
   String get label => name[0].toUpperCase() + name.substring(1);
 
   static SessionStatus parse(Object? value) => values.firstWhere(

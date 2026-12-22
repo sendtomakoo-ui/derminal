@@ -30,6 +30,7 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   late final AppState _app;
   int _lastAlert = 0;
+  final _queued = <String>{};
   ThemeSpec? _activeTheme;
   late ThemeData _theme;
 
@@ -53,12 +54,13 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
     if (_app.alertSerial == _lastAlert) return;
     _lastAlert = _app.alertSerial;
     final message = _app.alert;
-    if (message == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (message == null || !_queued.add(message)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      _messenger.currentState
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(message)));
+      await _messenger.currentState
+          ?.showSnackBar(SnackBar(content: Text(message)))
+          .closed;
+      _queued.remove(message);
     });
   }
 

@@ -35,43 +35,52 @@ Future<bool> confirmAction(
     ) ??
     false;
 
-Future<String?> _ask(
-  BuildContext context,
-  String label,
-  String starting, {
-  bool allowEmpty = false,
-}) async {
-  final editor = TextEditingController(text: starting);
-  try {
-    return await showDialog<String>(
-      context: context,
-      builder: (dialog) {
-        void submit() {
-          final value = editor.text.trim();
-          if (allowEmpty || value.isNotEmpty) Navigator.pop(dialog, value);
-        }
+class _SessionLabelDialog extends StatefulWidget {
+  const _SessionLabelDialog({required this.group, required this.starting});
+  final bool group;
+  final String starting;
 
-        return AlertDialog(
-          title: Text(label),
-          content: TextField(
-            controller: editor,
-            autofocus: true,
-            maxLength: 120,
-            onSubmitted: (_) => submit(),
-            decoration: InputDecoration(labelText: label),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(onPressed: submit, child: const Text('Save')),
-          ],
-        );
-      },
+  @override
+  State<_SessionLabelDialog> createState() => _SessionLabelDialogState();
+}
+
+class _SessionLabelDialogState extends State<_SessionLabelDialog> {
+  late final _editor = TextEditingController(text: widget.starting);
+  int get _limit => widget.group ? 128 : 256;
+
+  void _submit() {
+    final value = _editor.text.trim();
+    if ((widget.group || value.isNotEmpty) && value.length <= _limit) {
+      Navigator.pop(context, value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.group ? 'Project group' : 'Session name';
+    return AlertDialog(
+      title: Text(label),
+      content: TextField(
+        controller: _editor,
+        autofocus: true,
+        maxLength: _limit,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(labelText: label),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
+      ],
     );
-  } finally {
-    editor.dispose();
+  }
+
+  @override
+  void dispose() {
+    _editor.dispose();
+    super.dispose();
   }
 }
 
@@ -261,11 +270,12 @@ Future<void> editSession(
   required bool group,
 }) async {
   if (!app.canWrite) return;
-  final value = await _ask(
-    context,
-    group ? 'Project group' : 'Session name',
-    group ? session.group ?? '' : session.title,
-    allowEmpty: group,
+  final value = await showDialog<String>(
+    context: context,
+    builder: (_) => _SessionLabelDialog(
+      group: group,
+      starting: group ? session.group ?? '' : session.title,
+    ),
   );
   if (value != null && app.canWrite) {
     app.request(group ? 'set_group' : 'rename', {
@@ -557,18 +567,20 @@ class FilterField extends StatelessWidget {
   );
 }
 
+enum SessionFilter { running, exited, disconnected }
+
 class SessionList extends StatelessWidget {
   const SessionList({
     super.key,
     required this.app,
     this.filter = '',
-    this.live,
+    this.lifecycle,
     this.activity,
     this.dense = false,
   });
   final AppState app;
   final String filter;
-  final bool? live;
+  final SessionFilter? lifecycle;
   final SessionActivity? activity;
   final bool dense;
 
@@ -577,9 +589,14 @@ class SessionList extends StatelessWidget {
     final groups = groupSessions(
       app.sessions.values.where((session) {
         if (activity != null && session.activity != activity) return false;
-        return live == null ||
-            (session.status != SessionStatus.disconnected &&
-                session.status.isLive == live);
+        final status = app.shownStatus(session);
+        return switch (lifecycle) {
+          null => true,
+          SessionFilter.running => status.isLive,
+          SessionFilter.exited =>
+            !status.isLive && status != SessionStatus.disconnected,
+          SessionFilter.disconnected => status == SessionStatus.disconnected,
+        };
       }),
       filter,
     );
@@ -589,7 +606,7 @@ class SessionList extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: Text(
-            filter.trim().isNotEmpty || live != null || activity != null
+            filter.trim().isNotEmpty || lifecycle != null || activity != null
                 ? 'No matching sessions'
                 : app.gotSessions
                 ? 'No sessions'
@@ -797,7 +814,21 @@ class SessionDetails extends StatelessWidget {
               children: [
                 Text(label, style: TextStyle(color: c.muted, fontSize: 12)),
                 const SizedBox(height: 3),
-                SelectableText(value, style: const TextStyle(fontSize: 13)),
+                if (label == 'Runtime' &&
+                    session.status.isLive &&
+                    started != null)
+                  StreamBuilder<int>(
+                    stream: Stream.periodic(
+                      const Duration(seconds: 1),
+                      (tick) => tick,
+                    ),
+                    builder: (context, _) => SelectableText(
+                      _duration(DateTime.now().difference(started)),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  )
+                else
+                  SelectableText(value, style: const TextStyle(fontSize: 13)),
               ],
             ),
           ),
