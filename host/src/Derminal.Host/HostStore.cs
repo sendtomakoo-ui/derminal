@@ -298,4 +298,4 @@ internal sealed record SessionItem(Guid Sid, [property: JsonIgnore(Condition = J
     string Title, string Cwd, string Group, bool Pinned,
     string Kind, string Status, DateTimeOffset StartedAt, DateTimeOffset LastActivityAt, int? ExitCode,
     string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset, string? Reason = null,
-    Guid? ControllerConnectionId = null, string? Activity = null, string? ControllerName = null);
+    Guid? ControllerConnectionId = null, string? Activity = null, string? ControllerName = null, string? SavedTitle = null);

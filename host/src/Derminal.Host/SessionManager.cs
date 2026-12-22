@@ -195,7 +195,8 @@ internal sealed class SessionManager
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
             string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
-            var item = new SessionItem(sid, claudeId, title ?? previous?.Title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
+            title ??= previous?.Title ?? (resume is Guid saved ? _discovery.Find(saved)?.Title : null);
+            var item = new SessionItem(sid, claudeId, title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
                 directory, group ?? previous?.Group ?? string.Empty, previous?.Pinned ?? false, kind,
                 powerShell ? "running" : "starting", now, now, null, null, null, client.DeviceId, previous?.Cols ?? 120, previous?.Rows ?? 30, 0);
             var terminal = new Terminal(settings.ScrollbackBytes, powerShell, hooks)
@@ -479,9 +480,84 @@ internal sealed class SessionManager
                 return "invalid_value";
             }
 
-            Save(updated);
+            if (action == "rename")
+            {
+                SaveTitle(updated);
+            }
+            else
+            {
+                Save(updated);
+            }
+
             return null;
         }
+    }
+
+    // "temporary" lasts for this run, "derminal" is saved here, and "claude" also names the conversation itself.
+    public string? Rename(ClientIdentity client, Guid sid, string? value, string? scope)
+    {
+        string name = value?.Trim() ?? string.Empty;
+        Guid conversation;
+        lock (_gate)
+        {
+            if (!client.CanWrite)
+            {
+                return "read_only";
+            }
+
+            if (!_items.TryGetValue(sid, out var item))
+            {
+                return "unknown_session";
+            }
+
+            if (value is null || name.Length > 256 || name.Any(char.IsControl) || (name.Length == 0 && scope != "temporary"))
+            {
+                return "invalid_value";
+            }
+
+            switch (scope)
+            {
+                case "temporary":
+                    if (!_terminals.TryGetValue(sid, out var terminal) || !HookStatus.IsLive(item.Status))
+                    {
+                        return "not_running";
+                    }
+
+                    terminal.TemporaryTitle = name.Length == 0 ? null : name;
+                    Changed?.Invoke(WithTerminalState(item));
+                    return null;
+                case "derminal":
+                    SaveTitle(item with { Title = name });
+                    return null;
+                case "claude":
+                    if (item.ClaudeSessionId is not Guid id)
+                    {
+                        return "claude_name_unavailable";
+                    }
+
+                    conversation = id;
+                    break;
+                default:
+                    return "invalid_value";
+            }
+        }
+
+        // Keep the file work outside the lock. Change nothing here if Claude's file could not be named.
+        if (!_discovery.Rename(conversation, name))
+        {
+            return "claude_name_unavailable";
+        }
+
+        lock (_gate)
+        {
+            // The session can close while the file is written.
+            if (_items.TryGetValue(sid, out var item))
+            {
+                SaveTitle(item with { Title = name });
+            }
+        }
+
+        return null;
     }
 
     public async Task<string?> CloseAsync(ClientIdentity client, Guid sid, bool force)
@@ -675,15 +751,36 @@ internal sealed class SessionManager
     private string? ControllerName(ClientIdentity client) =>
         !client.Local && Guid.TryParse(client.DeviceId, out var id) ? _store.DeviceName(id) : null;
 
-    private SessionItem WithTerminalState(SessionItem item) => _terminals.TryGetValue(item.Sid, out var terminal)
-        ? item with
+    private SessionItem WithTerminalState(SessionItem item)
+    {
+        if (!_terminals.TryGetValue(item.Sid, out var terminal))
         {
+            return item;
+        }
+
+        bool live = HookStatus.IsLive(item.Status);
+        string? temporary = live ? terminal.TemporaryTitle : null;
+        return item with
+        {
+            Title = temporary ?? item.Title,
+            SavedTitle = temporary is null ? null : item.Title,
             Offset = terminal.Output.Range.End,
             ControllerConnectionId = item.Controller is null ? null : terminal.Control.Owner,
             ControllerName = item.Controller is null ? null : terminal.ControllerName,
-            Activity = HookStatus.IsLive(item.Status) ? terminal.Activity : null,
+            Activity = live ? terminal.Activity : null,
+        };
+    }
+
+    // A saved name replaces a temporary one. Otherwise the rename would seem to do nothing.
+    private void SaveTitle(SessionItem item)
+    {
+        if (_terminals.TryGetValue(item.Sid, out var terminal))
+        {
+            terminal.TemporaryTitle = null;
         }
-        : item;
+
+        Save(item);
+    }
 
     private void Save(SessionItem item)
     {
@@ -731,6 +828,7 @@ internal sealed class SessionManager
         public ByteRing Output { get; } = new(capacity);
         public ControlLease Control { get; } = new();
         public string? ControllerName { get; set; }
+        public string? TemporaryTitle { get; set; }
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
         public int Approval { get; set; }
