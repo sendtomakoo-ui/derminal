@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'session_tools.dart';
 import 'terminal_pane.dart';
@@ -17,7 +19,108 @@ class MobileWorkspace extends StatefulWidget {
   State<MobileWorkspace> createState() => _MobileWorkspaceState();
 }
 
-class _MobileWorkspaceState extends State<MobileWorkspace> {
+class _PhonePage extends Page<void> {
+  _PhonePage(String name, this.child, {this.instant = false})
+    : super(key: ValueKey(name), name: name);
+
+  final Widget child;
+  final bool instant;
+
+  @override
+  Route<void> createRoute(BuildContext context) => PageRouteBuilder<void>(
+    settings: this,
+    transitionDuration: instant ? Duration.zero : Motion.page,
+    reverseTransitionDuration: Motion.page,
+    // Read the latest page, not the child captured when the route was pushed.
+    pageBuilder: (context, _, _) =>
+        (ModalRoute.settingsOf(context)! as _PhonePage).child,
+    transitionsBuilder: (context, animation, _, child) =>
+        Motion.reduced(context)
+        ? FadeTransition(
+            opacity: animation.drive(CurveTween(curve: Curves.ease)),
+            child: child,
+          )
+        : SlideTransition(
+            position: animation.drive(
+              Tween(
+                begin: const Offset(1, 0),
+                end: Offset.zero,
+              ).chain(CurveTween(curve: Motion.drawer)),
+            ),
+            child: child,
+          ),
+  );
+}
+
+class _PhoneNavigator extends NavigatorObserver {
+  Route<dynamic>? top;
+
+  @override
+  void didChangeTop(
+    Route<dynamic> topRoute,
+    Route<dynamic>? previousTopRoute,
+  ) => top = topRoute;
+}
+
+class _MobileWorkspaceState extends State<MobileWorkspace>
+    with WidgetsBindingObserver {
+  final _pages = _PhoneNavigator();
+  PageRoute<dynamic>? _gesture;
+  String? _gestureSid;
+  bool _instant = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    app.addListener(_changed);
+  }
+
+  void _changed() {
+    _instant = Motion.fromKeyboard;
+    if (_gesture != null &&
+        (app.locked || !app.mobileTerminal || _gestureSid != app.selected)) {
+      handleCancelBackGesture();
+    }
+    if (!app.mobileTerminal || app.selected != _searchSid) _searchSid = null;
+  }
+
+  // The outer MaterialApp can also have a modal above this nested navigator.
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent event) {
+    final top = _pages.top;
+    if (event.isButtonEvent ||
+        app.locked ||
+        !app.mobileTerminal ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        top is! PageRoute ||
+        top.settings is! _PhonePage ||
+        !top.popGestureEnabled) {
+      return false;
+    }
+    _gestureSid = app.selected;
+    _gesture = top..handleStartBackGesture(progress: 1 - event.progress);
+    return true;
+  }
+
+  @override
+  void handleUpdateBackGestureProgress(PredictiveBackEvent event) =>
+      _gesture?.handleUpdateBackGestureProgress(progress: 1 - event.progress);
+
+  @override
+  void handleCancelBackGesture() {
+    final route = _gesture;
+    _gesture = null;
+    route?.handleCancelBackGesture();
+  }
+
+  @override
+  void handleCommitBackGesture() {
+    final route = _gesture;
+    _gesture = null;
+    route?.handleCommitBackGesture();
+  }
+
   String? _searchSid;
   final _filter = TextEditingController();
   SessionFilter? _lifecycle;
@@ -31,11 +134,6 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
     if (code != null && mounted && !app.locked) {
       await app.pair(code.raw, code.name);
     }
-  }
-
-  void _list() {
-    if (_searchSid != null) setState(() => _searchSid = null);
-    app.goToSessions();
   }
 
   AppBar _top({
@@ -93,100 +191,134 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
     }
     final session = app.current;
     final handle = app.currentTerminal;
-    if (app.mobileTerminal && session != null && handle != null) {
-      final search = _searchSid == session.sid;
-      final editingLandscape =
-          MediaQuery.orientationOf(context) == Orientation.landscape &&
-          MediaQuery.viewInsetsOf(context).bottom > 0;
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _list();
+    return NavigatorPopHandler<Object?>(
+      onPopWithResult: (_) {
+        if (app.locked) return;
+        final navigator = _pages.navigator;
+        if (_pages.top?.settings is _PhonePage && app.mobileTerminal) {
+          navigator?.pop();
+        } else {
+          navigator?.maybePop();
+        }
+      },
+      child: Navigator(
+        observers: [_pages],
+        onDidRemovePage: (page) {
+          if (page.name == 'terminal' && app.mobileTerminal) app.goToSessions();
         },
-        child: Scaffold(
-          appBar: editingLandscape
-              ? null
-              : _top(
-                  title: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        session.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      SessionBadge(app: app, session: session),
-                    ],
-                  ),
-                  leading: BackButton(onPressed: _list),
-                  actions: [
-                    ToolButton(
-                      'Find in terminal',
-                      Icons.search,
-                      () => setState(
-                        () => _searchSid = search ? null : session.sid,
-                      ),
-                      selected: search,
+        pages: [
+          _PhonePage('sessions', _sessions(context, c)),
+          if (app.mobileTerminal && session != null && handle != null)
+            _PhonePage(
+              'terminal',
+              _terminal(context, c, session, handle),
+              instant: _instant,
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _terminal(
+    BuildContext context,
+    DerminalColors c,
+    Session session,
+    TerminalSession handle,
+  ) {
+    final search = _searchSid == session.sid;
+    final editingLandscape =
+        MediaQuery.orientationOf(context) == Orientation.landscape &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
+    // A host removal retires the controller at the next frame. Don't keep
+    // a stale pane alive through a reverse transition.
+    return ListenableBuilder(
+      listenable: app,
+      builder: (_, child) => app.terminalFor(session.sid) == handle
+          ? child!
+          : const SizedBox.shrink(),
+      child: Scaffold(
+        appBar: editingLandscape
+            ? null
+            : _top(
+                title: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      session.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    ToolButton(
-                      'Session details',
-                      Icons.info_outline,
-                      () => showDetails(context, app, session),
-                    ),
+                    SessionBadge(app: app, session: session),
                   ],
                 ),
-          body: SafeArea(
-            top: editingLandscape,
-            child: Column(
-              children: [
-                if (!app.online && !editingLandscape) _connection(context),
-                if (app.online && app.readOnly && !editingLandscape)
-                  Material(
-                    color: c.deck,
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.visibility_outlined, size: 16),
-                          SizedBox(width: 7),
-                          Expanded(child: Text('Read-only device')),
-                        ],
-                      ),
+                leading: const BackButton(),
+                actions: [
+                  ToolButton(
+                    'Find in terminal',
+                    Icons.search,
+                    () => setState(
+                      () => _searchSid = search ? null : session.sid,
                     ),
+                    selected: search,
                   ),
-                if (!session.status.hasExitResult &&
-                    canResumeSession(app, session) &&
-                    !editingLandscape)
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: () => resumeSession(app, session),
-                      icon: const Icon(Icons.restart_alt),
-                      label: const Text('Resume conversation'),
+                  ToolButton(
+                    'Session details',
+                    Icons.info_outline,
+                    () => showDetails(context, app, session),
+                  ),
+                ],
+              ),
+        body: SafeArea(
+          top: editingLandscape,
+          child: Column(
+            children: [
+              if (!app.online && !editingLandscape) _connection(context),
+              if (app.online && app.readOnly && !editingLandscape)
+                Material(
+                  color: c.deck,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                    child: Row(
+                      children: [
+                        Icon(Icons.visibility_outlined, size: 16),
+                        SizedBox(width: 7),
+                        Expanded(child: Text('Read-only device')),
+                      ],
                     ),
-                  ),
-                Expanded(
-                  child: TerminalPane(
-                    key: ValueKey(session.sid),
-                    app: app,
-                    session: session,
-                    handle: handle,
-                    mobile: true,
-                    search: search,
-                    openSearch: () => setState(() => _searchSid = session.sid),
-                    closeSearch: () => setState(() => _searchSid = null),
                   ),
                 ),
-              ],
-            ),
+              if (!session.status.hasExitResult &&
+                  canResumeSession(app, session) &&
+                  !editingLandscape)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: () => resumeSession(app, session),
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Resume conversation'),
+                  ),
+                ),
+              Expanded(
+                child: TerminalPane(
+                  key: ValueKey(session.sid),
+                  app: app,
+                  session: session,
+                  handle: handle,
+                  mobile: true,
+                  search: search,
+                  openSearch: () => setState(() => _searchSid = session.sid),
+                  closeSearch: () => setState(() => _searchSid = null),
+                ),
+              ),
+            ],
           ),
         ),
-      );
-    }
+      ),
+    );
+  }
+
+  Widget _sessions(BuildContext context, DerminalColors c) {
     return Scaffold(
       appBar: _top(
         title: const Wordmark(),
@@ -313,6 +445,8 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    app.removeListener(_changed);
     _filter.dispose();
     super.dispose();
   }
