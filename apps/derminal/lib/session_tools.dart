@@ -630,8 +630,9 @@ class SessionList extends StatelessWidget {
       itemCount: rows.length,
       itemBuilder: (_, index) {
         final row = rows[index];
-        if (row is Session)
+        if (row is Session) {
           return _SessionRow(app: app, session: row, dense: dense);
+        }
         return Padding(
           padding: EdgeInsets.fromLTRB(
             c.layout.spacing,

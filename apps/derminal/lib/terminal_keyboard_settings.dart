@@ -372,7 +372,7 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
           padding: const EdgeInsets.all(12),
           itemCount: keys.length + 1,
           itemBuilder: (_, row) {
-            if (row == 0)
+            if (row == 0) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -447,6 +447,7 @@ class _KeyboardSettingsScreenState extends State<KeyboardSettingsScreen> {
                   ),
                 ],
               );
+            }
             final index = row - 1;
             final binding = keys[index];
             return FocusTraversalGroup(

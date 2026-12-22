@@ -304,7 +304,8 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
                         children: [
                           ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxHeight: constraints.maxHeight * .52,
+                              // Leave room for all four rows of ANSI swatches.
+                              maxHeight: constraints.maxHeight * .4,
                             ),
                             child: overview,
                           ),

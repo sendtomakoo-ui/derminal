@@ -1,4 +1,3 @@
-import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
 enum MotionPreference {

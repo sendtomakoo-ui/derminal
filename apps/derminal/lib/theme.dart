@@ -473,7 +473,7 @@ class StatusPill extends StatelessWidget {
     final pulse =
         status == SessionStatus.working &&
         !Motion.reduced(context) &&
-        TickerMode.of(context);
+        TickerMode.valuesOf(context).enabled;
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: color.withValues(alpha: .35)),
