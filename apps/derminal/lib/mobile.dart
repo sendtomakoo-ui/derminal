@@ -68,6 +68,9 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
   PageRoute<dynamic>? _gesture;
   String? _gestureSid;
   bool _instant = false;
+  bool _pairing = false;
+  bool _pairSuccess = false;
+  Key _workspaceKey = UniqueKey();
 
   @override
   void initState() {
@@ -80,6 +83,14 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
   void _changed() {
     _instant = Motion.fromKeyboard;
     _startRows();
+    if (app.status == LinkStatus.unpaired) {
+      if (_pages.navigator != null) _workspaceKey = UniqueKey();
+      _pairing = app.pairing;
+      _pairSuccess = false;
+    } else if (_pairing) {
+      _pairSuccess = !_instant;
+      _pairing = false;
+    }
     if (_gesture != null &&
         (app.locked || !app.mobileTerminal || _gestureSid != app.selected)) {
       handleCancelBackGesture();
@@ -131,7 +142,17 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
 
   Future<void> _scan() async {
     final code = await Navigator.of(context).push<({String raw, String name})>(
-      MaterialPageRoute(builder: (_) => const _Scanner()),
+      PageRouteBuilder(
+        transitionDuration: Motion.fromKeyboard
+            ? Duration.zero
+            : Motion.viewFade,
+        reverseTransitionDuration: Motion.viewFade,
+        pageBuilder: (_, _, _) => const _Scanner(),
+        transitionsBuilder: (_, animation, _, child) => FadeTransition(
+          opacity: animation.drive(CurveTween(curve: Curves.ease)),
+          child: child,
+        ),
+      ),
     );
     if (code != null && mounted && !app.locked) {
       await app.pair(code.raw, code.name);
@@ -146,6 +167,15 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
 
   @override
   Widget build(BuildContext context) {
+    // Never keep a live session visible as an outgoing pairing screen.
+    return _PhoneFade(
+      key: _workspaceKey,
+      duration: _instant ? Duration.zero : Motion.viewFade,
+      child: _workspace(context),
+    );
+  }
+
+  Widget _workspace(BuildContext context) {
     final c = DerminalColors.of(context);
     if (app.status == LinkStatus.unpaired || app.status == LinkStatus.loading) {
       return Scaffold(
@@ -161,33 +191,40 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
         ),
         body: SafeArea(
           top: false,
-          child: app.status == LinkStatus.loading
-              ? const EmptyWorkspace(
-                  title: 'Opening DERMINAL',
-                  message: 'DERMINAL is loading your preferences.',
-                  icon: Icons.hourglass_empty,
-                )
-              : app.pairing
-              ? EmptyWorkspace(
-                  title: 'Pairing with the host',
-                  message:
-                      app.pairProgress ?? 'DERMINAL is waiting for the host.',
-                  icon: Icons.phonelink_setup,
-                  action: OutlinedButton(
-                    onPressed: app.cancelPair,
-                    child: const Text('Cancel pairing'),
-                  ),
-                )
-              : EmptyWorkspace(
-                  title: 'Pair this device',
-                  message: 'Connect this device and your PC to the same Tailscale network. On the PC, choose "Pair a device" in DERMINAL.',
-                  icon: Icons.phonelink,
-                  action: FilledButton.icon(
-                    onPressed: _scan,
-                    icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('Scan QR code'),
-                  ),
-                ),
+          child: _PhoneFade(
+            duration: _instant ? Duration.zero : Motion.viewFade,
+            child: KeyedSubtree(
+              key: ValueKey((app.status, app.pairing)),
+              child: app.status == LinkStatus.loading
+                  ? const EmptyWorkspace(
+                      title: 'Opening DERMINAL',
+                      message: 'DERMINAL is loading your preferences.',
+                      icon: Icons.hourglass_empty,
+                    )
+                  : app.pairing
+                  ? EmptyWorkspace(
+                      title: 'Pairing with the host',
+                      message:
+                          app.pairProgress ??
+                          'DERMINAL is waiting for the host.',
+                      icon: Icons.phonelink_setup,
+                      action: OutlinedButton(
+                        onPressed: app.cancelPair,
+                        child: const Text('Cancel pairing'),
+                      ),
+                    )
+                  : EmptyWorkspace(
+                      title: 'Pair this device',
+                      message: 'Connect this device and your PC to the same Tailscale network. On the PC, choose "Pair a device" in DERMINAL.',
+                      icon: Icons.phonelink,
+                      action: FilledButton.icon(
+                        onPressed: _scan,
+                        icon: const Icon(Icons.qr_code_scanner),
+                        label: const Text('Scan QR code'),
+                      ),
+                    ),
+            ),
+          ),
         ),
       );
     }
@@ -276,20 +313,27 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
           child: Column(
             children: [
               if (!app.online && !editingLandscape) _connection(context),
-              if (app.online && app.readOnly && !editingLandscape)
-                Material(
-                  color: c.deck,
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    child: Row(
-                      children: [
-                        Icon(Icons.visibility_outlined, size: 16),
-                        SizedBox(width: 7),
-                        Expanded(child: Text('Read-only device')),
-                      ],
-                    ),
-                  ),
-                ),
+              _PhoneFade(
+                duration: Motion.fade,
+                child: app.online && app.readOnly && !editingLandscape
+                    ? Material(
+                        color: c.deck,
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.visibility_outlined, size: 16),
+                              SizedBox(width: 7),
+                              Expanded(child: Text('Read-only device')),
+                            ],
+                          ),
+                        ),
+                      )
+                    : const SizedBox.shrink(),
+              ),
               if (!session.status.hasExitResult &&
                   canResumeSession(app, session) &&
                   !editingLandscape)
@@ -351,7 +395,19 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
   Widget _sessions(BuildContext context, DerminalColors c) {
     return Scaffold(
       appBar: _top(
-        title: const Wordmark(),
+        title: TweenAnimationBuilder<double>(
+          duration: Motion.viewFade,
+          curve: Motion.out,
+          tween: Tween(
+            begin: _pairSuccess && !Motion.reduced(context)
+                ? Motion.menuScale
+                : 1,
+            end: 1,
+          ),
+          builder: (_, scale, child) =>
+              Transform.scale(scale: scale, child: child),
+          child: const Wordmark(),
+        ),
         actions: [
           ToolButton(
             'Discovered sessions',
@@ -377,15 +433,19 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
         child: Column(
           children: [
             _connection(context),
-            if (app.readOnly && app.online)
-              Material(
-                color: c.deck,
-                child: const ListTile(
-                  dense: true,
-                  leading: Icon(Icons.visibility_outlined),
-                  title: Text('Read-only device'),
-                ),
-              ),
+            _PhoneFade(
+              duration: Motion.fade,
+              child: app.readOnly && app.online
+                  ? Material(
+                      color: c.deck,
+                      child: const ListTile(
+                        dense: true,
+                        leading: Icon(Icons.visibility_outlined),
+                        title: Text('Read-only device'),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
             const Divider(),
             if (app.sessions.isNotEmpty) _filters(context),
             Expanded(
@@ -542,13 +602,20 @@ class _MobileWorkspaceState extends State<MobileWorkspace>
 }
 
 class _PhoneFade extends StatelessWidget {
-  const _PhoneFade({required this.child, this.duration = Motion.viewFade});
+  const _PhoneFade({
+    super.key,
+    required this.child,
+    this.duration = Motion.viewFade,
+    this.reverseDuration,
+  });
+  final Duration? reverseDuration;
   final Widget child;
   final Duration duration;
 
   @override
   Widget build(BuildContext context) => AnimatedSwitcher(
     duration: duration,
+    reverseDuration: reverseDuration,
     switchInCurve: Curves.ease,
     switchOutCurve: Curves.ease,
     layoutBuilder: (current, previous) => Stack(
@@ -561,7 +628,25 @@ class _PhoneFade extends StatelessWidget {
         ?current,
       ],
     ),
-    child: child,
+    // AnimatedSwitcher uses the child's key to retain the outgoing fade.
+    child: KeyedSubtree(
+      key: ValueKey(child.key ?? child.runtimeType),
+      child: child,
+    ),
+  );
+}
+
+/// The navigator is already offstage on lock. Only the non-sensitive lock
+/// screen can linger while the unlocked workspace becomes visible.
+class PhoneLock extends StatelessWidget {
+  const PhoneLock({super.key, required this.app});
+  final AppState app;
+
+  @override
+  Widget build(BuildContext context) => _PhoneFade(
+    duration: Duration.zero,
+    reverseDuration: Motion.viewFade,
+    child: app.locked ? LockedWorkspace(app: app) : const SizedBox.shrink(),
   );
 }
 

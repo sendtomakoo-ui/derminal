@@ -3,9 +3,53 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
+import 'motion.dart';
 import 'terminal_keyboard_settings.dart';
 import 'terminal_keys.dart';
 import 'theme.dart';
+
+/// Both bars occupy the overlay, never the terminal's layout.
+class PhoneBar extends StatelessWidget {
+  const PhoneBar({super.key, this.child});
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: AnimatedSwitcher(
+      duration: Motion.panel,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          for (final old in previous)
+            ExcludeFocus(
+              child: ExcludeSemantics(child: IgnorePointer(child: old)),
+            ),
+          ?current,
+        ],
+      ),
+      transitionBuilder: _transition,
+      child: child,
+    ),
+  );
+
+  static Widget _transition(Widget child, Animation<double> animation) =>
+      Builder(
+        builder: (context) => Motion.reduced(context)
+            ? FadeTransition(
+                opacity: animation.drive(CurveTween(curve: Curves.ease)),
+                child: child,
+              )
+            : SlideTransition(
+                position: animation.drive(
+                  Tween(
+                    begin: const Offset(0, 1),
+                    end: Offset.zero,
+                  ).chain(CurveTween(curve: Motion.drawer)),
+                ),
+                child: child,
+              ),
+      );
+}
 
 class TerminalKeyboard extends StatefulWidget {
   const TerminalKeyboard({

@@ -99,7 +99,7 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
                 offstage: _app.locked,
                 child: ExcludeFocus(excluding: _app.locked, child: navigator),
               ),
-            if (_app.locked) LockedWorkspace(app: _app),
+            PhoneLock(app: _app),
           ],
         ),
       ),
