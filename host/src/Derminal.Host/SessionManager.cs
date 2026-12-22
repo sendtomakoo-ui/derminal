@@ -100,8 +100,11 @@ internal sealed class SessionManager
     }
 
     // A DERMINAL-only name always wins. A name shared with Claude only fills in once Claude's own is out of reach.
+    private static string? ChosenName((string? Title, bool Local) stored, ResumableSession? found) =>
+        stored.Local || found is not { Chosen: true } ? stored.Title : found.Title;
+
     private static ResumableSession Named(ResumableSession item, Dictionary<Guid, (string Title, bool Local)> names) =>
-        names.TryGetValue(item.ClaudeSessionId, out var name) && (name.Local || !item.Chosen) ? item with { Title = name.Title } : item;
+        item with { Title = ChosenName(names.GetValueOrDefault(item.ClaudeSessionId), item) ?? item.Title };
 
     public bool TryGetRing(Guid sid, out ByteRing? ring)
     {
@@ -203,13 +206,16 @@ internal sealed class SessionManager
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
             string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
+            bool chosenTitle = title is not null;
             if (title is null && resume is Guid saved)
             {
-                // A folder name was never chosen, so the conversation's own name beats it.
-                var names = _store.Names();
-                title = (names.TryGetValue(saved, out var name) && name.Local ? name.Title : null) ??
-                    (previous is null || previous.Title == Path.GetFileName(previous.Cwd) ? null : previous.Title) ??
-                    (_discovery.Find(saved) is { } found ? Named(found, names).Title : null);
+                var stored = _store.Names().GetValueOrDefault(saved);
+                var found = stored.Local ? null : _discovery.Find(saved);
+                // A shell's first folder can differ from the cwd reported by SessionStart.
+                bool automatic = previous is null || previous.Title == Path.GetFileName(previous.Cwd) ||
+                    (previous.Kind == "powershell" && previous.Title == Path.GetFileName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+                title = ChosenName(stored, found) ?? (automatic ? null : previous?.Title) ?? found?.Title;
+                chosenTitle = stored.Local;
             }
 
             var item = new SessionItem(sid, claudeId, title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
@@ -219,6 +225,7 @@ internal sealed class SessionManager
             {
                 ControllerName = ControllerName(client),
                 ActiveClaudeId = resume ?? claudeId,
+                ChosenTitle = chosenTitle,
             };
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
 
@@ -286,18 +293,24 @@ internal sealed class SessionManager
 
     public void Hook(Guid sid, string @event, JsonElement payload)
     {
+        if (!payload.Uuid("session_id", out Guid claudeId))
+        {
+            return;
+        }
+
+        string? source = @event == "SessionStart" ? payload.Text("source") : null;
+        var found = source is "startup" or "clear" or "resume" ? _discovery.Find(claudeId) : null;
         lock (_gate)
         {
             if (!_terminals.TryGetValue(sid, out var terminal) || !_items.TryGetValue(sid, out var item) ||
-                !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted ||
-                !payload.Uuid("session_id", out Guid claudeId))
+                !HookStatus.IsLive(item.Status) || _stopping || terminal.Closing || terminal.Pty.Exited.IsCompleted)
             {
                 return;
             }
 
             if (@event == "SessionStart")
             {
-                if (payload.Text("source") == "compact")
+                if (source == "compact")
                 {
                     return;
                 }
@@ -305,6 +318,17 @@ internal sealed class SessionManager
                 if (claudeId != terminal.ActiveClaudeId)
                 {
                     terminal.Resuming = false;
+                    var stored = _store.Names().GetValueOrDefault(claudeId);
+                    string? chosen = ChosenName(stored, found);
+                    if (terminal.ChosenTitle && source is "startup" or "clear" && chosen is null)
+                    {
+                        _store.SaveName(claudeId, item.Title, local: true);
+                    }
+                    else if (source == "resume" || chosen is not null)
+                    {
+                        terminal.ChosenTitle = stored.Local;
+                        item = item with { Title = chosen ?? found?.Title ?? Path.GetFileName(item.Cwd) };
+                    }
                 }
 
                 terminal.ActiveClaudeId = claudeId;
@@ -839,6 +863,7 @@ internal sealed class SessionManager
         if (_terminals.TryGetValue(item.Sid, out var terminal))
         {
             terminal.TemporaryTitle = null;
+            terminal.ChosenTitle = true;
         }
 
         if (item.ClaudeSessionId is Guid conversation)
@@ -896,6 +921,7 @@ internal sealed class SessionManager
         public ControlLease Control { get; } = new();
         public string? ControllerName { get; set; }
         public string? TemporaryTitle { get; set; }
+        public bool ChosenTitle { get; set; }
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
         public bool Resuming { get; set; }

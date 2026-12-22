@@ -175,7 +175,7 @@ public sealed partial class WssIntegrationTests
 {
     [Theory]
     [InlineData(null, "Named in Claude")]
-    [InlineData("Chosen", "Chosen")]
+    [InlineData("Older card title", "Named in Claude")]
     public async Task ResumePrefersAChosenNameOverTheFolderName(string? title, string expected)
     {
         var claudeSessionId = Guid.NewGuid();
