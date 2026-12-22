@@ -1250,9 +1250,7 @@ class _Settings extends StatelessWidget {
         ] else ...[
           SwitchListTile(
             title: const Text('App lock'),
-            subtitle: const Text(
-              'Use your device screen lock when you return. Blocks screenshots and recent-app previews.',
-            ),
+            subtitle: const Text('Use screen lock. Block screenshots.'),
             value: app.useBiometrics,
             onChanged: app.setBiometrics,
           ),

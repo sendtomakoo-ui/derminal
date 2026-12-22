@@ -955,8 +955,9 @@ class AppState extends ChangeNotifier {
         devices = objects(frame['items'] ?? frame['devices']);
       case 'audit':
         final before = frame['before'];
-        if (before != null && (!hasOlderAudit || before != _auditBefore))
+        if (before != null && (!hasOlderAudit || before != _auditBefore)) {
           return;
+        }
         final page = objects(frame['items'] ?? frame['entries']);
         auditLoaded = true;
         audit = before == null ? page : [...audit, ...page];
