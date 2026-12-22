@@ -12,10 +12,14 @@ public sealed partial class ConPtyTests
         {
             string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
             string command = $"\"{shell}\" -NoProfile -NoExit -Command \"try {{ Set-Content ready 1; {program} }} finally {{ [IO.File]::WriteAllText('done','1') }}\"";
+            var output = new ByteRing(4096);
             Native.Check(Native.SetConsoleCtrlHandler(0, true));
-            await using var pty = ConPty.Start(shell, command, root.FullName, ClaudeCommand.EnvironmentBlock(), 120, 30, (_, _) => { });
+            await using var pty = ConPty.Start(shell, command, root.FullName, ClaudeCommand.EnvironmentBlock(), 120, 30,
+                (bytes, count) => output.Append(bytes.AsSpan(0, count)));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            while (!File.Exists(Path.Combine(root.FullName, "ready")) || (program.StartsWith("ping", StringComparison.Ordinal) && pty.JobProcessIds().Length < 2))
+            // A new PID alone does not tell us that ping is running and ready for Ctrl+C.
+            while (!File.Exists(Path.Combine(root.FullName, "ready")) ||
+                (program.StartsWith("ping", StringComparison.Ordinal) && output.Read(0, 4096).Data.AsSpan().IndexOf("TTL="u8) < 0))
             {
                 await Task.Delay(25, timeout.Token);
             }
