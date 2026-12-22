@@ -10,7 +10,7 @@ namespace Derminal.Host;
 
 internal sealed class HostProtocol
 {
-    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "powershell_resume", "audit_paging"];
+    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "powershell_resume", "audit_paging", "session_names"];
     private readonly HostStore _store;
     private readonly SessionManager _sessions;
     private readonly HostLog _log;
@@ -379,6 +379,9 @@ internal sealed class HostProtocol
                 break;
             case "create" or "resume":
                 Launch(client, identity, type, message);
+                break;
+            case "rename" when sid != Guid.Empty && message.Field("scope").ValueKind != JsonValueKind.Undefined:
+                MaybeError(client, _sessions.Rename(identity, sid, message.Text("value"), message.Text("scope")));
                 break;
             case "rename" or "pin" or "set_group" when sid != Guid.Empty:
                 MaybeError(client, _sessions.SetMetadata(identity, sid, type, message.Field("value")));

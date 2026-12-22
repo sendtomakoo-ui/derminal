@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Derminal.Host;
@@ -84,6 +86,38 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
         return null;
     }
 
+    // Claude names a conversation by its newest custom-title row, so renaming only ever adds one line.
+    public bool Rename(Guid id, string title)
+    {
+        string? path = Projects().SelectMany(dir => Entries(dir, $"{id:D}.jsonl")).MaxBy(Modified);
+        if (path is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            bool complete;
+            using (var saved = JsonLines.Open(path))
+            {
+                saved.Position = Math.Max(0, saved.Length - 1);
+                complete = saved.ReadByte() is -1 or '\n';
+            }
+
+            string row = JsonSerializer.Serialize(new { type = "custom-title", customTitle = title, sessionId = id }, RowOptions);
+            // With append-only access Windows writes at the end of the file, even if Claude adds a row at the same moment.
+            using var file = new FileInfo(path).Create(FileMode.Open, FileSystemRights.AppendData, FileShare.ReadWrite | FileShare.Delete,
+                1, System.IO.FileOptions.None, null);
+            file.Write(System.Text.Encoding.UTF8.GetBytes((complete ? "" : "\n") + row + "\n"));
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log?.Write("claude_rename_failed", ex);
+            return false;
+        }
+    }
+
     public static string? Prompt(JsonElement row)
     {
         if (row.Text("type") != "user" || row.Field("isMeta").ValueKind == JsonValueKind.True ||
@@ -103,6 +137,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
         return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
+    private static readonly JsonSerializerOptions RowOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly EnumerationOptions FileOptions = new() { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
 
     private IEnumerable<string> Projects() => Entries(_projects);
@@ -125,6 +160,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
     {
         string? cwd = null;
         string? prompt = null;
+        string? title;
         try
         {
             using var stream = JsonLines.Open(path);
@@ -148,6 +184,7 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 
                 return cwd is null || prompt is null;
             }, includeFinalLine: true);
+            title = Title(stream);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -155,7 +192,45 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
         }
 
         return cwd is { Length: > 0 } && prompt is { Length: > 0 } && Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "D", out Guid id)
-            ? new(id, cwd, prompt, modified) : null;
+            ? new(id, cwd, prompt, modified, Limit(title, 256)) : null;
+    }
+
+    // The newest name wins, and one the user chose wins over one Claude suggested.
+    private static string? Title(FileStream stream)
+    {
+        byte[] tail = new byte[64 * 1024];
+        stream.Position = Math.Max(0, stream.Length - tail.Length);
+        int length = stream.ReadAtLeast(tail, tail.Length, throwOnEndOfStream: false);
+        string? custom = null;
+        string? suggested = null;
+        foreach (var range in tail.AsSpan(0, length).Split((byte)'\n'))
+        {
+            if (tail.AsSpan(range).IndexOf("-title\""u8) < 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(tail.AsMemory(range));
+                var row = doc.RootElement;
+                switch (row.Text("type"))
+                {
+                    case "custom-title":
+                        custom = row.Text("customTitle");
+                        break;
+                    case "ai-title":
+                        suggested = row.Text("aiTitle");
+                        break;
+                }
+            }
+            catch (JsonException)
+            {
+                // The first row can start before this window, and Claude can still be writing the last one.
+            }
+        }
+
+        return !string.IsNullOrWhiteSpace(custom) ? custom : string.IsNullOrWhiteSpace(suggested) ? null : suggested;
     }
 
     internal LiveSession? ReadRegistration(int pid, DateTimeOffset processStart)
@@ -214,4 +289,4 @@ internal sealed class ClaudeDiscovery(string claudeHome, HostLog? log = null)
 }
 
 internal sealed record LiveSession(int Pid, Guid SessionId, string Cwd, string? Name, string? Status, DateTimeOffset? UpdatedAt, string? Kind);
-internal sealed record ResumableSession(Guid ClaudeSessionId, string Cwd, string Prompt, DateTimeOffset Mtime);
+internal sealed record ResumableSession(Guid ClaudeSessionId, string Cwd, string Prompt, DateTimeOffset Mtime, string? Title = null);

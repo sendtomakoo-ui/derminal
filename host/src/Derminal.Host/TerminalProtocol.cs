@@ -199,6 +199,7 @@ internal static class WireJson
                     item = JsonSerializer.SerializeToUtf8Bytes(session with
                     {
                         Title = session.Title is { Length: > 0 and <= 256 } ? session.Title : "…",
+                        SavedTitle = session.SavedTitle is { Length: > 256 } ? "…" : session.SavedTitle,
                         Cwd = string.Empty, Group = string.Empty, Model = null, Reason = null,
                     }, Options);
                 }

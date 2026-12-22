@@ -26,7 +26,7 @@ The host replies to a failed handshake with `auth_fail`. After five failures fro
 
 ### Capabilities and initial state
 
-The remote `hello` and every `auth_ok` advertise `capabilities: ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "powershell_resume", "audit_paging"]`. Check the host list before using a feature. Treat a missing list as empty. Only pagination needs a client opt-in: include `"clientCapabilities":["snapshot_pages"]` in `local_auth` or `auth`. It does not change the HMAC input. Unknown capabilities are ignored.
+The remote `hello` and every `auth_ok` advertise `capabilities: ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "powershell_resume", "audit_paging", "session_names"]`. Check the host list before using a feature. Treat a missing list as empty. Only pagination needs a client opt-in: include `"clientCapabilities":["snapshot_pages"]` in `local_auth` or `auth`. It does not change the HMAC input. Unknown capabilities are ignored.
 
 The first `auth_ok` automatically subscribes the socket to session metadata. The host sends the complete `sessions` snapshot (possibly several messages), then the current `host_status`, then incremental changes. A permissions-only `auth_ok` does not repeat this sequence. `list` requests another ordered snapshot without resubscribing. A snapshot always precedes updates or removals made after it was captured. This subscription ends on disconnect and is independent of terminal `subscribe` and `unsubscribe`.
 
@@ -60,7 +60,7 @@ The 512 KiB limit applies to the complete client JSON text message, including JS
 | `create` | `mode: "powershellClaude"`, `id: string`, `title?: string`, `group?: string` | Same limits and write checks. Start Claude in persistent Windows PowerShell in the host user's home directory, which must be approved for remote callers. Omit `cwd`, `resume` and `claudeSessionId`. Combining them with this mode yields a correlated `invalid_request`. |
 | `resume` | `id: string` (1–128 chars), `claudeSessionId: uuid`, `cwd: string`, `title?: string`, `group?: string` | The client needs write access. The host refuses to resume a live ID. A remote `cwd` must be approved and match the conversation `cwd`. The host replies with `created` or a correlated `error`. |
 | `resume` | `mode: "powershellClaude"`, plus the `resume` fields above | Requires `powershell_resume`. Same checks as `resume`. Starts Windows PowerShell in `cwd` and resumes the conversation inside it, so the shell outlives Claude. The new session has kind `powershell`. Hosts without the capability return `invalid_request`. |
-| `rename` | `sid: uuid`, `value: string` (1–256 chars, not blank) | The client needs write access. The host broadcasts `session_update`. |
+| `rename` | `sid: uuid`, `value: string` (1–256 chars, not blank), `scope?: "derminal" \| "temporary" \| "claude"` | The client needs write access. The host broadcasts `session_update`. `scope` requires `session_names`; without it the request only changes the DERMINAL name. See [Session names](#session-names). |
 | `pin` | `sid: uuid`, `value: boolean` | The client needs write access. The host broadcasts `session_update`. |
 | `set_group` | `sid: uuid`, `value: string` (≤128 chars; empty clears) | The client needs write access. The host broadcasts `session_update`. |
 | `close` | `sid: uuid`, `force: boolean` | The client needs write access. With `force: false`, the host refuses to close a `working` or `approval` session. On removal it broadcasts `session_removed`. |
@@ -109,9 +109,9 @@ If a request changes state and lists no success reply, its broadcast or error ca
 
 ### Item shapes
 
-- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid | null`, `title: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed" | "powershell"`, `activity: "claude" | "powershell" | "unknown"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `reason?: string`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `controllerName?: string`, `controllerConnectionId?: uuid`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Compare `controllerConnectionId` with your `auth_ok.connectionId` to tell which socket holds control. `controllerName` is the paired device's name and is omitted for `local`. All controller fields are omitted when unowned. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
+- **SessionItem:** `sid: uuid`, `claudeSessionId: uuid | null`, `title: string`, `savedTitle?: string`, `cwd: string`, `group: string`, `pinned: boolean`, `kind: "managed" | "resumed" | "powershell"`, `activity: "claude" | "powershell" | "unknown"`, `status: "starting" | "running" | "working" | "waiting" | "approval" | "completed" | "stopped" | "error" | "disconnected"`, `startedAt: timestamp`, `lastActivityAt: timestamp`, `exitCode?: i32`, `reason?: string`, `model?: string`, `usage?: {input: i64, output: i64, cacheRead: i64, cacheCreate: i64}`, `controller?: string`, `controllerName?: string`, `controllerConnectionId?: uuid`, `cols: integer`, `rows: integer`, `offset: u64`. The group can be empty. The `controller` value equals `deviceId`, either `local` or a UUID. Compare `controllerConnectionId` with your `auth_ok.connectionId` to tell which socket holds control. `controllerName` is the paired device's name and is omitted for `local`. All controller fields are omitted when unowned. `offset` is the absolute byte count, not the oldest offset in the ring buffer. The host omits the model or usage field if the transcript lacks that metadata.
 - **LiveSession:** `pid: integer`, `sessionId: uuid`, `cwd: string`, `name?: string`, `status?: string`, `updatedAt?: timestamp`, `kind?: string`. Claude's process registry supplies `status` and `kind`. Neither field uses a DERMINAL enum. Clients cannot attach to these sessions.
-- **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string`, `mtime: timestamp`. The prompt previews the first user prompt in up to 512 characters.
+- **ResumableSession:** `claudeSessionId: uuid`, `cwd: string`, `prompt: string`, `mtime: timestamp`, `title?: string`. `title` is the conversation's own name in Claude, up to 256 characters. The prompt previews the first user prompt in up to 512 characters.
 - **DeviceItem:** `deviceId: uuid`, `deviceName: string`, `platform: string`, `readOnly: boolean`, `createdAt: timestamp`, `lastSeenAt?: timestamp`. The host never sends the device secret.
 - **AuditItem:** `id: i64`, `at: timestamp`, `event: string`, `deviceId?: string`, `sid?: uuid`, `ip?: string`. The event values are: `pair_offer`, `pair_approved`, `pair_denied`, `auth_failure`, `connect`, `disconnect`, `revoked`, `read_only_changed`, `control_taken`, `control_released`.
 
@@ -124,6 +124,16 @@ A `powershell` terminal starts with `claudeSessionId: null`. When Claude starts 
 `approval` means Claude is asking for permission. It clears when the answer is sent, a tool finishes, or the turn ends. `waiting` covers a finished, failed or interrupted turn.
 
 `claudeAccount` can start as `unknown` while the host probes `claude auth status --help`. It keeps the first successful answer and retries a failed probe at the next check. Supported CLI status checks prefer JSON. Both commands have a five-second timeout. The host checks only while a client is connected. Results are cached for 10 seconds, with an early refresh when a PowerShell terminal returns from Claude. If unavailable, a nonempty `ANTHROPIC_API_KEY` indicates `loggedIn`/`apiKey`; otherwise the fallback is `unknown`/`null`. No account identifier, credential or command output is included.
+
+### Session names
+
+Hosts with `session_names` accept a `scope` on `rename`. Names are trimmed. A name with control characters returns `invalid_value`.
+
+- **`derminal`:** Saves the name in DERMINAL. Claude keeps its own name for the conversation.
+- **`temporary`:** Shows the name until the session ends or the host restarts. It is never saved. An empty `value` removes it. A session that has ended returns `not_running`.
+- **`claude`:** Adds the name to the conversation's file in Claude, then saves it in DERMINAL. If that file is missing or cannot be written, the host returns `claude_name_unavailable` and changes nothing. A Claude window that already has the conversation open might keep its old name until the conversation is resumed.
+
+While a temporary name shows, `title` holds it and `savedTitle` holds the saved name. Otherwise `savedTitle` is omitted. A `derminal` or `claude` rename also removes the temporary name.
 
 ### Examples
 
@@ -151,7 +161,7 @@ A launch request, an initial theme read and a write. Only the other authenticate
 |---|---|
 | Input `nack` | `invalid_request`, `input_too_large`, `not_running`, `not_controller`, `input_busy` |
 | Request / authorization | `invalid_request`, `local_only`, `read_only`, `unavailable`, `host_error` |
-| Session | `unknown_session`, `invalid_cwd`, `cwd_not_approved`, `claude_not_found`, `hook_not_found`, `claude_launch_failed`, `cmd_requires_local_cwd`, `session_live`, `unknown_resume_cwd`, `resume_cwd_mismatch`, `not_running`, `not_controller`, `resize_failed`, `invalid_value`, `active` |
+| Session | `unknown_session`, `invalid_cwd`, `cwd_not_approved`, `claude_not_found`, `hook_not_found`, `claude_launch_failed`, `cmd_requires_local_cwd`, `session_live`, `unknown_resume_cwd`, `resume_cwd_mismatch`, `not_running`, `not_controller`, `resize_failed`, `invalid_value`, `claude_name_unavailable`, `active` |
 | Pairing / device | `tailnet_unavailable`, `invalid_pair_decision`, `unknown_device` |
 | Settings | `invalid_approved_dirs`, `invalid_approved_dir`, `invalid_scrollback`, `invalid_startup` |
 | Theme | `invalid_request` (missing, non-object or invalid Unicode), `theme_too_large`, `read_only` |
