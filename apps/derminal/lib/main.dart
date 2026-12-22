@@ -7,6 +7,7 @@ import 'app_state.dart';
 import 'desktop.dart';
 import 'middle_scroll.dart';
 import 'mobile.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 void main() {
@@ -31,6 +32,7 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
   late final AppState _app;
   int _lastAlert = 0;
   final _queued = <String>{};
+  late bool _locked;
   ThemeSpec? _activeTheme;
   late ThemeData _theme;
 
@@ -45,12 +47,16 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
   @override
   void initState() {
     super.initState();
-    _app = ref.read(appProvider)..addListener(_showAlert);
+    _app = ref.read(appProvider)..addListener(_appChanged);
+    _locked = _app.locked;
     WidgetsBinding.instance.addObserver(this);
     _app.setServiceLifecycle(WidgetsBinding.instance.lifecycleState);
   }
 
-  void _showAlert() {
+  void _appChanged() {
+    if (_activeTheme != _app.themeSpec || _locked != _app.locked) {
+      setState(() => _locked = _app.locked);
+    }
     if (_app.alertSerial == _lastAlert) return;
     _lastAlert = _app.alertSerial;
     final message = _app.alert;
@@ -77,7 +83,8 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _app,
-    builder: (context, child) => MaterialApp(
+    builder: (_, child) => Motion(preference: _app.motion, child: child!),
+    child: MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'DERMINAL',
       scaffoldMessengerKey: _messenger,
@@ -96,16 +103,19 @@ class _DerminalAppState extends ConsumerState<DerminalApp>
           ],
         ),
       ),
-      home: _app.desktop
-          ? DesktopWorkspace(app: _app)
-          : MobileWorkspace(app: _app),
+      home: ListenableBuilder(
+        listenable: _app,
+        builder: (_, _) => _app.desktop
+            ? DesktopWorkspace(app: _app)
+            : MobileWorkspace(app: _app),
+      ),
     ),
   );
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _app.removeListener(_showAlert);
+    _app.removeListener(_appChanged);
     super.dispose();
   }
 }

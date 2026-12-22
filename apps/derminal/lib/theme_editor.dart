@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'theme.dart';
 import 'unsaved_changes.dart';
 
@@ -396,6 +397,20 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
               ),
               child: Text('Low contrast · ${warnings.length} below WCAG AA'),
             ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Motion'),
+            trailing: DropdownButton<MotionPreference>(
+              value: app.motion,
+              items: [
+                for (final mode in MotionPreference.values)
+                  DropdownMenuItem(value: mode, child: Text(mode.label)),
+              ],
+              onChanged: (mode) {
+                if (mode != null) app.setMotion(mode);
+              },
+            ),
+          ),
           if (app.hostSupports('theme_sync'))
             SwitchListTile(
               contentPadding: EdgeInsets.zero,

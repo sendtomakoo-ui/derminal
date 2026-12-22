@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
 import 'host_link.dart';
+import 'motion.dart';
 import 'protocol.dart';
 import 'stay_connected.dart';
 import 'theme_spec.dart';
@@ -263,6 +264,8 @@ class AppState extends ChangeNotifier {
   List<ThemeSpec> get customThemes => _customThemes;
   bool _themeSyncEnabled = true;
   bool get syncTheme => _themeSyncEnabled && hostSupports('theme_sync');
+  MotionPreference _motion = MotionPreference.system;
+  MotionPreference get motion => _motion;
   int scrollback = 10000;
   bool locked = false;
   bool useBiometrics = false;
@@ -329,6 +332,10 @@ class AppState extends ChangeNotifier {
         1000,
         50000,
       );
+      final motion = await _prefs.getString('motion');
+      _motion =
+          MotionPreference.values.asNameMap()[motion] ??
+          MotionPreference.system;
       _restoredSid = await _prefs.getString('selected');
       _mutedSessions.addAll(
         await _prefs.getStringList('mutedSessions') ?? const [],
@@ -1567,6 +1574,13 @@ class AppState extends ChangeNotifier {
       _changed();
     }
     if (save) _save(() => _prefs.setDouble('terminalFontSize', size));
+  }
+
+  void setMotion(MotionPreference value) {
+    if (value == _motion) return;
+    _motion = value;
+    _changed();
+    _save(() => _prefs.setString('motion', value.name));
   }
 
   void setScrollback(int lines) {
