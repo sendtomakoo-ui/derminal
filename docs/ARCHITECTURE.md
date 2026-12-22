@@ -31,11 +31,19 @@ The host keeps `derminal.db`, `hooks.json`, `host.json`, `cert.pfx.dpapi` and `l
 
 The host starts sessions through ConPTY. Launch holds the session lock until publication or rollback. This can briefly delay other sessions, but prevents a duplicate resume, a missed startup hook or shutdown overlooking a starting process. For managed and resumed sessions it resolves `claude.exe` or `claude.cmd` and passes `--session-id <uuid>` for a new session or `--resume <uuid>` to resume one. The `--settings` argument points to `hooks.json`. The child inherits the host environment with a session ID, hook port and session-specific hook token added.
 
-`powershellClaude` starts Windows PowerShell with `-NoExit` in the user's home directory, subject to the same remote directory approval. Claude runs inside the shell without a host-assigned Claude session ID or hook token. The shell remains usable when Claude exits. `ClaudeMonitor` checks the ConPTY job's process membership to report `claude`, `powershell` or `unknown` activity without reading terminal text.
+`powershellClaude` starts Windows PowerShell with `-NoExit` in the user's home directory, or in the conversation's directory for `resume`. Remote launches require approval before directory resolution and again for the resolved target. The host installs a shell-local `claude` function that forwards arguments and piped input to the resolved CLI with `--settings`. If the profile defines a `claude` function or alias, the host calls the CLI directly on the first launch and leaves subsequent calls to the profile. A missing hook executable does not prevent PowerShell from starting.
+
+PowerShell inherits its own session ID, hook port and token when hooks are available. **Any program run in that terminal can read its hook token and fake that terminal's status.** The token does not authenticate a client or authorize another terminal's hooks.
+
+`SessionStart` attaches the conversation ID and existing working directory. A new ID resets transcript statistics. `SessionEnd` returns the shell to `running` but retains the last ID for resume. `ClaudeMonitor` checks the ConPTY job's process membership to report `claude`, `powershell` or `unknown` activity without reading terminal text. A transition from `claude` to `powershell` also clears a stale prompt if the end hook is missed. Direct launches without hooks only affect activity. Managed terminals ignore `SessionEnd` because `/clear` can also send it.
+
+At startup, the host checks the CLI file version or runs `--version` with a two-second timeout. Claude Code 2.1.335 and newer get direct-exec hooks. Older or unknown versions get quoted shell commands without `PermissionRequest`, `PostToolUseFailure`, `StopFailure` or `Interrupt`. `SessionEnd` runs synchronously.
 
 Each session keeps its terminal output in a bounded ring buffer. The `scrollbackBytes` setting defaults to 4 MiB. Offsets count bytes from the start of the session. The host does not persist terminal output. Claude Code's own conversation transcripts are separate.
 
-- While the process runs, `SessionStart` sets running. `UserPromptSubmit` and `PreToolUse` set working. A `permission_prompt` notification sets approval. An `idle_prompt` notification or `Stop` sets waiting.
+- `SessionStart` sets running unless its source is `compact`. Prompt submission and tool start, success or failure set working. Background tools cannot clear waiting, and a tool start cannot clear approval.
+- `PermissionRequest` or `permission_prompt` sets approval. A successful controller write of Enter or a single choice from 1 to 9, optionally followed by Enter, sets working.
+- `Stop`, `StopFailure`, `Interrupt`, `idle_prompt`, `elicitation_dialog` and `elicitation_url_dialog` set waiting.
 - On exit, a requested close or interrupt sets stopped. Otherwise a zero exit code sets completed and a nonzero exit sets error.
 - The host does not infer status from terminal text. It reads model and token usage from the transcript supplied by the hooks. It uses the latest reported assistant model and counts the latest usage per message ID. Missing metadata is omitted.
 
@@ -49,7 +57,7 @@ SQLite stores one shared theme object (up to 64 KiB of UTF-8 JSON). Any authenti
 
 The host checks `~/.claude/sessions/<pid>.json` against live processes. External sessions own their consoles; DERMINAL can list them but cannot attach to them. The host finds saved conversations in `~/.claude/projects/*/*.jsonl` and refuses to resume an ID that is still live.
 
-Disconnecting a client does not stop the terminal. Stopping the host does. On restart the host retains session metadata in SQLite and marks previously live sessions `disconnected`. Resuming a saved conversation starts a new process, not a replay of the old terminal.
+Disconnecting a client does not stop the terminal. Stopping the host does. On restart the host retains session metadata in SQLite and marks previously live sessions `disconnected`. Resuming a saved conversation starts a new process and replaces exited history entries after successful launch. An open shell with only a historical conversation ID neither hides the conversation from discovery nor blocks resume. The host reserves an ID requested for resume even before the first start hook.
 
 ## Networking and security
 
@@ -67,11 +75,11 @@ The phone generates a 32-byte secret. After local approval the host stores it un
 
 ### Access and audit
 
-- Only one connection per terminal can send input or resize it. The creator initially controls the terminal. Writable clients can take over. Compare `controllerConnectionId` with `auth_ok.connectionId`, not the device ID: every desktop client uses `local`.
+- Only one connection per terminal can send input or resize it. The creator initially controls the terminal. Writable clients can take over. Compare `controllerConnectionId` with `auth_ok.connectionId`, not the device ID: every desktop client uses `local`. Only paired remote controllers have a `controllerName` in snapshots and updates.
 - With `control_denied`, the client correlates a refused takeover by both session ID and request UUID. Unrelated alerts leave pending keystrokes intact. The client sends them only after the same connection gains control, discards them on loss of the target, access or connection, and keeps a five-second timeout for older hosts.
 - Read-only devices cannot take control. Revoking a device deletes its secret and closes its open connections.
 - A remote create or resume needs a working directory in or under an approved folder. A resume must match the saved working directory. The approved list is not a filesystem sandbox.
-- The SQLite audit log records pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content.
+- The SQLite audit log records pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
 
 ## Wire protocol v1
 

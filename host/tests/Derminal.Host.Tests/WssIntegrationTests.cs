@@ -311,7 +311,8 @@ public sealed partial class WssIntegrationTests
             new { t = "create", mode, id, cwd = host.DirectoryPath },
             new { t = "create", mode, id, resume = true },
             new { t = "create", mode, id, claudeSessionId = Guid.NewGuid() },
-            new { t = "resume", mode, id, cwd = host.DirectoryPath, claudeSessionId = Guid.NewGuid() },
+            new { t = "resume", mode, id, cwd = host.DirectoryPath },
+            new { t = "resume", mode, id, claudeSessionId = Guid.NewGuid() },
         })
         {
             await phone.SendAsync(request);
@@ -618,7 +619,7 @@ public sealed partial class WssIntegrationTests
             _store = new(Path.Combine(DirectoryPath, "derminal.db"));
             seed?.Invoke(_store);
             var log = new HostLog(DirectoryPath);
-            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath));
+            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath), new ClaudeDiscovery(DirectoryPath));
             string certPath = Path.Combine(DirectoryPath, "cert.pfx.dpapi");
             using var generated = HostFiles.LoadCertificate(certPath);
             _certificate = HostFiles.LoadCertificate(certPath);

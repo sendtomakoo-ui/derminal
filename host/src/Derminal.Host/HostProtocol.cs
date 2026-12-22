@@ -10,7 +10,7 @@ namespace Derminal.Host;
 
 internal sealed class HostProtocol
 {
-    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "audit_paging"];
+    private static readonly string[] Capabilities = ["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync", "control_denied", "powershell_resume", "audit_paging"];
     private readonly HostStore _store;
     private readonly SessionManager _sessions;
     private readonly HostLog _log;
@@ -459,10 +459,16 @@ internal sealed class HostProtocol
 
         Guid sid;
         string? error;
-        if (message.Field("mode").ValueKind != JsonValueKind.Undefined)
+        bool powerShell = message.Field("mode").ValueKind != JsonValueKind.Undefined;
+        if (powerShell && (message.Text("mode") != "powershellClaude" || message.Field("resume").ValueKind != JsonValueKind.Undefined))
         {
-            if (type != "create" || message.Text("mode") != "powershellClaude" ||
-                message.Field("cwd").ValueKind != JsonValueKind.Undefined || message.Field("resume").ValueKind != JsonValueKind.Undefined ||
+            Error(client, "invalid_request", requestId);
+            return;
+        }
+
+        if (powerShell && type == "create")
+        {
+            if (message.Field("cwd").ValueKind != JsonValueKind.Undefined ||
                 message.Field("claudeSessionId").ValueKind != JsonValueKind.Undefined)
             {
                 Error(client, "invalid_request", requestId);
@@ -480,7 +486,7 @@ internal sealed class HostProtocol
                 return;
             }
 
-            (sid, error) = _sessions.Create(identity, cwd, resume == Guid.Empty ? null : resume, title, group);
+            (sid, error) = _sessions.Create(identity, cwd, resume == Guid.Empty ? null : resume, title, group, powerShell);
         }
 
         if (error is not null)

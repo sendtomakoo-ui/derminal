@@ -108,7 +108,9 @@ public sealed class CoreTests
         string exe = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         var command = ClaudeCommand.PowerShellArguments(@"C:\O'Brien & Sons\Claude Code\claude.cmd");
         Assert.Equal(exe, command.Executable);
-        Assert.Equal($"\"{exe}\" -NoLogo -NoExit -Command \"& 'C:\\O''Brien & Sons\\Claude Code\\claude.cmd'\"", command.CommandLine);
+        Assert.StartsWith($"\"{exe}\" -NoLogo -NoExit -Command \"", command.CommandLine, StringComparison.Ordinal);
+        Assert.Contains("function global:claude", command.CommandLine, StringComparison.Ordinal);
+        Assert.Contains("& 'C:\\O''Brien & Sons\\Claude Code\\claude.cmd'", command.CommandLine, StringComparison.Ordinal);
         Assert.Equal($"\"{exe}\" -NoLogo -NoExit -Command \"claude\"", ClaudeCommand.PowerShellArguments(null).CommandLine);
     }
 
@@ -119,8 +121,8 @@ public sealed class CoreTests
     [InlineData('\u201B')]
     public void PowerShellLaunchDoublesSmartQuotesInPaths(char quote)
     {
-        var command = ClaudeCommand.PowerShellArguments($@"C:\O{quote}Brien\claude.exe");
-        Assert.EndsWith($"\"& 'C:\\O{quote}{quote}Brien\\claude.exe'\"", command.CommandLine, StringComparison.Ordinal);
+        var command = ClaudeCommand.PowerShellArguments($@"C:\O{quote}Brien\claude.exe", $@"C:\O{quote}Brien\hooks.json");
+        Assert.Contains($"& 'C:\\O{quote}{quote}Brien\\claude.exe' --settings 'C:\\O{quote}{quote}Brien\\hooks.json'", command.CommandLine, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -542,17 +544,19 @@ public sealed class CoreTests
     }
 
     [Fact]
-    public void AllStatusHooksAreNonBlockingCommandHooks()
+    public void LegacyHooksUseQuotedShellFormAndWaitForSessionEnd()
     {
         using var settings = JsonDocument.Parse(ClaudeCommand.HookSettings(@"C:\Program Files\DERMINAL\derminal-hook.exe"));
         var hooks = settings.RootElement.Field("hooks");
-        string[] events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd"];
+        string[] events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"];
         Assert.Equal(events.Length, hooks.EnumerateObject().Count());
         foreach (string name in events)
         {
             var hook = Assert.Single(Assert.Single(hooks.Field(name).EnumerateArray()).Field("hooks").EnumerateArray());
             Assert.Equal("command", hook.Text("type"));
-            Assert.Equal(JsonValueKind.True, hook.Field("async").ValueKind);
+            Assert.Equal("'C:/Program Files/DERMINAL/derminal-hook.exe'", hook.Text("command"));
+            Assert.Equal(JsonValueKind.Undefined, hook.Field("args").ValueKind);
+            Assert.Equal(name != "SessionEnd", hook.Field("async").GetBoolean());
         }
     }
 

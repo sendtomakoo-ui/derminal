@@ -6,6 +6,46 @@ namespace Derminal.Host.Tests;
 public sealed partial class WssIntegrationTests
 {
     [Fact]
+    public async Task PowerShellResumeRequiresApprovedMatchingDirectoryAndAnInactiveConversation()
+    {
+        await using var host = await TestHost.StartAsync(CmdReader);
+        using var desktop = await host.DesktopAsync();
+        var cwd = host.DirectoryPath;
+        var other = Directory.CreateDirectory(Path.Combine(cwd, "other")).FullName;
+        var claudeSessionId = Guid.NewGuid();
+        var project = Directory.CreateDirectory(Path.Combine(cwd, "projects", "test"));
+        File.WriteAllText(Path.Combine(project.FullName, $"{claudeSessionId:D}.jsonl"),
+            JsonSerializer.Serialize(new { type = "user", cwd, message = new { content = "prompt" } }));
+        using var phone = await host.AuthenticateAsync(await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: false));
+        const string mode = "powershellClaude";
+        var resume = new { t = "resume", id = "resume", mode, cwd, claudeSessionId };
+        await phone.SendAsync(resume);
+        Assert.Equal("cwd_not_approved", (await phone.ExpectAsync("error")).Text("reason"));
+        await desktop.SendAsync(new { t = "settings_set", approvedDirs = new[] { cwd } });
+        await desktop.ExpectAsync("settings");
+        await phone.SendAsync(new { t = "resume", id = "mismatch", mode, cwd = other, claudeSessionId });
+        Assert.Equal("resume_cwd_mismatch", (await phone.ExpectAsync("error")).Text("reason"));
+        await phone.SendAsync(resume);
+        var item = (await phone.ExpectAsync("session_update")).Field("item");
+        Assert.Equal("powershell", item.Text("kind"));
+        Assert.Equal(ApprovedDirectory.Resolve(cwd), item.Text("cwd"));
+        Assert.Equal("fixture", item.Text("controllerName"));
+        var sid = (await phone.ExpectAsync("created")).Field("sid").GetGuid();
+        Assert.Empty(host.Sessions.Discover().Resumable);
+        await phone.SendAsync(resume);
+        Assert.Equal("session_live", (await phone.ExpectAsync("error")).Text("reason"));
+        var payload = JsonSerializer.SerializeToElement(new { session_id = claudeSessionId, cwd });
+        host.Sessions.Hook(sid, "SessionStart", payload);
+        host.Sessions.Hook(sid, "SessionEnd", payload);
+        Assert.Equal(claudeSessionId, Assert.Single(host.Sessions.Discover().Resumable).ClaudeSessionId);
+        await phone.SendAsync(resume);
+        var newSid = (await phone.ExpectAsync("created")).Field("sid").GetGuid();
+        Assert.NotEqual(sid, newSid);
+        Assert.Equal(2, host.Sessions.List().Length);
+        Assert.Contains("powershell_resume", phone.Auth.Field("capabilities").EnumerateArray().Select(c => c.GetString()));
+    }
+
+    [Fact]
     public async Task AuditPagesAreExclusiveAndEchoInt64Cursor()
     {
         await using var host = await TestHost.StartAsync(seed: store =>
