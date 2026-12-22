@@ -112,6 +112,25 @@ public sealed partial class WssIntegrationTests
         await retry.NextAsync("hello");
     }
 
+    [Fact]
+    public async Task SocketPairRequestIsAuditedOnlyWithACode()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        var offer = await host.OfferAsync(desktop);
+        foreach (object request in new object[] { new { t = "pair_request" }, new { t = "pair_request", code = "wrong" } })
+        {
+            using var phone = await host.OpenPhoneAsync(offer);
+            await phone.NextAsync("hello");
+            await phone.SendAsync(request);
+            Assert.False((await phone.NextAsync("pair_result")).Field("ok").GetBoolean());
+        }
+
+        await desktop.SendAsync(new { t = "audit" });
+        var audit = await desktop.ExpectAsync("audit");
+        Assert.Single(audit.Field("items").EnumerateArray(), static item => item.Text("event") == "pair_denied");
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("{")]

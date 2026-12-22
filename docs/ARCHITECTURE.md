@@ -81,7 +81,7 @@ Both listeners reject WebSocket upgrades carrying an `Origin` header with HTTP 4
 - With `control_denied`, the client correlates a refused takeover by both session ID and request UUID. Unrelated alerts leave pending keystrokes intact. The client sends them only after the same connection gains control, discards them on loss of the target, access or connection, and keeps a five-second timeout for older hosts.
 - Read-only devices cannot take control. Revoking a device deletes its secret and closes its open connections.
 - A remote create or resume needs a working directory in or under an approved folder. A resume must match the saved working directory. The approved list is not a filesystem sandbox.
-- The SQLite audit log keeps the newest 10,000 events: pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
+- The SQLite audit log keeps the newest 10,000 events: pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Failed sign-ins and denied pairings can fill at most 1,000 of those rows, so repeated attempts cannot push out the rest. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
 
 ## Wire protocol v1
 

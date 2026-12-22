@@ -252,12 +252,16 @@ internal sealed class HostProtocol
                 message.Text("platform") is not { Length: > 0 and <= 32 } platform ||
                 HostAuth.Decode32(message.Text("secret")) is not { } secret)
             {
-                if (!validCode && code is not null)
+                if (code is not null)
                 {
-                    _failures.Fail(client.Ip, _clock.GetUtcNow());
+                    if (!validCode)
+                    {
+                        _failures.Fail(client.Ip, _clock.GetUtcNow());
+                    }
+
+                    _store.Audit("pair_denied", null, null, client.Ip.ToString());
                 }
 
-                _store.Audit("pair_denied", null, null, client.Ip.ToString());
                 client.End(new { t = "pair_result", ok = false });
                 return;
             }

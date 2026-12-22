@@ -7,6 +7,8 @@ namespace Derminal.Host;
 internal sealed class HostStore : IDisposable
 {
     private const int AuditLimit = 10_000;
+    // Anyone who can reach a listener can cause failures, so they may fill only this share of the log.
+    private const int FailureLimit = 1_000;
     private int _auditCount;
     private readonly SqliteConnection _db;
     private readonly object _gate = new();
@@ -216,21 +218,32 @@ internal sealed class HostStore : IDisposable
     {
         lock (_gate)
         {
-            using var transaction = _auditCount == AuditLimit ? _db.BeginTransaction() : null;
+            bool failure = @event is "auth_failure" or "pair_denied";
+            using var transaction = failure || _auditCount == AuditLimit ? _db.BeginTransaction() : null;
             using var command = Command("""
                 INSERT INTO audit(at, event, device_id, sid, ip) VALUES($at, $event, $device, $sid, $ip)
                 """, ("$at", DateTimeOffset.UtcNow), ("$event", @event), ("$device", deviceId), ("$sid", sid), ("$ip", ip));
             command.Transaction = transaction;
             command.ExecuteNonQuery();
-            if (transaction is null)
+            int removed = 0;
+            if (failure)
             {
-                _auditCount++;
-                return;
+                command.CommandText = """
+                    DELETE FROM audit WHERE event IN ('auth_failure', 'pair_denied') AND id <= (
+                        SELECT id FROM audit WHERE event IN ('auth_failure', 'pair_denied') ORDER BY id DESC LIMIT 1 OFFSET $limit)
+                    """;
+                command.Parameters.AddWithValue("$limit", FailureLimit);
+                removed = command.ExecuteNonQuery();
             }
 
-            command.CommandText = "DELETE FROM audit WHERE id = (SELECT MIN(id) FROM audit)";
-            command.ExecuteNonQuery();
-            transaction.Commit();
+            if (removed == 0 && _auditCount == AuditLimit)
+            {
+                command.CommandText = "DELETE FROM audit WHERE id = (SELECT MIN(id) FROM audit)";
+                removed = command.ExecuteNonQuery();
+            }
+
+            transaction?.Commit();
+            _auditCount += 1 - removed;
         }
     }
 

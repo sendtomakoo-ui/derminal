@@ -40,4 +40,43 @@ public sealed class AuditRetentionTests
             directory.Delete(recursive: true);
         }
     }
+
+    [Theory]
+    [InlineData("auth_failure")]
+    [InlineData("pair_denied")]
+    public void FailedAttemptsCannotPushOutTheRestOfTheLog(string failure)
+    {
+        var directory = Directory.CreateTempSubdirectory("derminal-audit-");
+        try
+        {
+            string path = Path.Combine(directory.FullName, "host.db");
+            using (new HostStore(path)) { }
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString());
+            db.Open();
+            using var command = db.CreateCommand();
+            command.CommandText = """
+                WITH RECURSIVE entries(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM entries WHERE n < 9999)
+                INSERT INTO audit(at, event) SELECT CURRENT_TIMESTAMP, 'connect' FROM entries;
+                """;
+            command.ExecuteNonQuery();
+            using var store = new HostStore(path);
+            for (int i = 0; i < 1100; i++)
+            {
+                store.Audit(failure, null, null, "100.64.0.9");
+            }
+
+            command.CommandText = "SELECT COUNT(*) FROM audit WHERE event='connect'";
+            Assert.Equal(9000L, (long)command.ExecuteScalar()!);
+            command.CommandText = "SELECT COUNT(*) FROM audit";
+            Assert.Equal(10000L, (long)command.ExecuteScalar()!);
+            // The newest failures stay, and ordinary events still evict the oldest row.
+            Assert.Equal(failure, store.AuditLog(1)[0].Event);
+            store.Audit("connect", null, null, null);
+            Assert.Equal(10000L, (long)command.ExecuteScalar()!);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }
