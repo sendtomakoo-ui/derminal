@@ -26,9 +26,6 @@ class DesktopWorkspace extends StatefulWidget {
   State<DesktopWorkspace> createState() => _DesktopWorkspaceState();
 }
 
-const _tabEntryOffset = 8.0;
-const _titleHover = Duration(milliseconds: 100);
-
 class _DesktopWorkspaceState extends State<DesktopWorkspace>
     with TickerProviderStateMixin {
   wm.Window? _window;
@@ -62,6 +59,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   bool _full = false;
   bool _maximized = false;
   String? _searchSid;
+  bool _instantSearch = false;
   final _filter = TextEditingController();
   final _paneKeys = <String, GlobalKey>{};
   final _tabKeys = <String, GlobalKey>{};
@@ -322,9 +320,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   void _search() {
     final sid = _focusedSession?.sid;
     if (sid != null) {
-      setState(() => _searchSid = _searchSid == sid ? null : sid);
+      _setSearch(_searchSid == sid ? null : sid);
     }
   }
+
+  void _setSearch(String? sid) => setState(() {
+    _instantSearch = _keyboardAction;
+    _searchSid = sid;
+  });
 
   void _cycle(bool previous) {
     if (app.tabs.length <= 1) return;
@@ -986,7 +989,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
                                 _reduced
                                     ? 0
                                     : entering
-                                    ? _tabEntryOffset *
+                                    ? Motion.offset *
                                           (1 -
                                               Motion.out.transform(
                                                 _change.value,
@@ -1070,7 +1073,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
       handle: handle,
       deferResize: secondary && _holdGrid,
       search: _searchSid == session.sid,
-      closeSearch: () => setState(() => _searchSid = null),
+      instantSearch: _instantSearch,
+      closeSearch: () => _setSearch(null),
       onKeyEvent: _shortcuts,
       actions: [
         if (!_full) SessionActions(app: app, session: session),
@@ -1380,12 +1384,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   Widget build(BuildContext context) {
     if (_full) _tabTarget = null;
     final c = DerminalTheme.of(context);
-    final flush =
-        c.spec.name == 'Compact Pro' || c.spec.name == 'High Contrast';
     final pane = ColoredBox(
       color: c.deck,
       child: Padding(
-        padding: EdgeInsets.all(flush || _full ? 0 : 6),
+        padding: EdgeInsets.all(_full ? 0 : c.paneGutter),
         child: _stage(context),
       ),
     );
@@ -1530,7 +1532,7 @@ class _TitleFeedbackState extends State<_TitleFeedback>
     with TickerProviderStateMixin {
   late final _hover = AnimationController(
     vsync: this,
-    duration: _titleHover,
+    duration: Motion.hover,
     animationBehavior: AnimationBehavior.preserve,
   );
   late final _press = AnimationController(
@@ -1542,13 +1544,18 @@ class _TitleFeedbackState extends State<_TitleFeedback>
   @override
   Widget build(BuildContext context) {
     final c = DerminalTheme.of(context);
-    final reduced = Motion.reduced(context);
+    // A themed button may already scale its foreground on pointer press.
+    final theme = Theme.of(context);
+    final style = widget.child is ToolButton
+        ? theme.iconButtonTheme.style
+        : theme.textButtonTheme.style;
+    final scale = !Motion.reduced(context) && style?.backgroundBuilder == null;
     return MouseRegion(
       onEnter: (_) => _hover.forward(),
       onExit: (_) => _hover.reverse(),
       child: Listener(
         onPointerDown: (_) {
-          if (!reduced) _press.forward();
+          if (scale) _press.forward();
         },
         onPointerUp: (_) => _press.reverse(),
         onPointerCancel: (_) => _press.reverse(),
@@ -1570,7 +1577,7 @@ class _TitleFeedbackState extends State<_TitleFeedback>
               ),
             ),
             ScaleTransition(
-              scale: reduced
+              scale: !scale
                   ? kAlwaysCompleteAnimation
                   : _press.drive(
                       Tween(

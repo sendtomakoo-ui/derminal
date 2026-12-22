@@ -63,6 +63,25 @@ Finder _line(String name) => find.byKey(ValueKey('$name-signal'));
 
 void main() {
   final panes = find.byType(TerminalPane);
+  testWidgets('search captures shortcut origin before the keys are released', (
+    tester,
+  ) async {
+    await _start(tester);
+    for (final open in [true, false]) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      final pane = tester.widget<TerminalPane>(panes);
+      expect(pane.search, open);
+      expect(pane.instantSearch, isTrue);
+    }
+    await tester.tap(find.byTooltip('Find in terminal (Ctrl+Shift+F)'));
+    await tester.pump();
+    expect(tester.widget<TerminalPane>(panes).instantSearch, isFalse);
+  });
   Finder tab(String title) => find.descendant(
     of: find.byType(ReorderableListView),
     matching: find.text(title),
@@ -145,16 +164,20 @@ void main() {
               find.ancestor(of: finder, matching: find.byType(ScaleTransition)),
             )
             .fold(1.0, (a, f) => a * f.scale.value);
+        final icon = find.descendant(
+          of: button,
+          matching: find.byIcon(Icons.settings_outlined),
+        );
         await pointer.down(target);
         await tester.pump();
         await tester.pump(Motion.press ~/ 2);
         expect(
-          scale(button),
+          scale(icon),
           reduced ? equals(1) : inExclusiveRange(Motion.pressScale, 1),
         );
         await pointer.cancel();
         await tester.pumpAndSettle();
-        expect(scale(button), 1);
+        expect(scale(icon), 1);
         host.emit('pair_pending', {'requestId': first});
         await tester.pump(); // Deliver the host event before the first tick.
         await tester.pump();
