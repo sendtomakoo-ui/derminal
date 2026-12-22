@@ -86,6 +86,12 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   final _shifts = <String, double>{};
   final _strip = ScrollController();
   final _guide = ValueNotifier<double?>(null);
+  late final _splitProgress = AnimationController(
+    vsync: this,
+    value: 1,
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  bool _holdGrid = false;
   (String?, int, bool, bool, double)? _tabTarget;
   bool? _stopEnabled;
   AppState get app => widget.app;
@@ -429,13 +435,49 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     return KeyEventResult.handled;
   }
 
+  // Keep both grids live at their original sizes. Only the incoming card and
+  // grip move. Reversing before completion cancels the pending layout change.
+  void _slideSplit(bool open, {bool entering = false}) {
+    if (entering) _holdGrid = true;
+    _splitProgress.duration = _reduced ? Motion.fade : Motion.panel;
+    final sid = app.split;
+    final motion = open
+        ? _splitProgress.forward(from: entering ? 0 : null)
+        : _splitProgress.reverse();
+    motion.then((_) {
+      if (!mounted) return;
+      setState(() => _holdGrid = false);
+      if (!open && app.split == sid) {
+        app.setSplit(null, vertical: app.splitVertical);
+      }
+      _splitProgress.value = 1;
+    });
+  }
+
+  void _removeSplit() {
+    if (_keyboardAction) {
+      _splitProgress.value = 1;
+      _holdGrid = false;
+      app.setSplit(null, vertical: app.splitVertical);
+    } else {
+      _slideSplit(_splitProgress.status == AnimationStatus.reverse);
+    }
+  }
+
   Future<void> _split(bool vertical) async {
     if (app.current == null) return;
+    var instant = _keyboardAction;
     if (app.split != null) {
+      if (instant) {
+        _splitProgress.value = 1;
+        _holdGrid = false;
+      } else if (_splitProgress.status == AnimationStatus.reverse) {
+        _slideSplit(true);
+      }
       app.setSplit(app.split, vertical: vertical);
       return;
     }
-    final sid = await showDialog<String>(
+    final sid = await appDialog<String>(
       context: context,
       builder: (dialog) => SimpleDialog(
         title: const Text('Choose the second terminal'),
@@ -443,7 +485,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           for (final session in app.sessions.values)
             if (session.sid != app.selected)
               SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialog, session.sid),
+                onPressed: () {
+                  instant |= Motion.fromKeyboard;
+                  Navigator.pop(dialog, session.sid);
+                },
                 child: Text(
                   session.title,
                   maxLines: 1,
@@ -455,6 +500,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     );
     if (sid != null && mounted && app.sessions.containsKey(sid)) {
       app.setSplit(sid, vertical: vertical);
+      if (!instant && app.split == sid) _slideSplit(true, entering: true);
     }
   }
 
@@ -974,6 +1020,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
       app: app,
       session: session,
       handle: handle,
+      deferResize: secondary && _holdGrid,
       search: _searchSid == session.sid,
       closeSearch: () => setState(() => _searchSid = null),
       onKeyEvent: _shortcuts,
@@ -990,7 +1037,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           ToolButton(
             'Remove split pane',
             Icons.close_fullscreen,
-            () => app.setSplit(null, vertical: app.splitVertical),
+            _removeSplit,
             dense: true,
           ),
       ],
@@ -1113,46 +1160,77 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
             ),
           ),
         );
-        return Stack(
-          fit: StackFit.expand,
+        final boundary = extent * app.splitFraction;
+        final incoming = Flex(
+          direction: vertical ? Axis.horizontal : Axis.vertical,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Flex(
-              direction: vertical ? Axis.horizontal : Axis.vertical,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(
-                  width: vertical ? extent * app.splitFraction : null,
-                  height: vertical ? null : extent * app.splitFraction,
-                  child: _pane(primary),
-                ),
-                SizedBox(
-                  width: vertical ? 6 : null,
-                  height: vertical ? null : 6,
-                  child: grip,
-                ),
-                Expanded(child: _pane(second, secondary: true)),
-              ],
+            SizedBox(
+              width: vertical ? 6 : null,
+              height: vertical ? null : 6,
+              child: grip,
             ),
-            ValueListenableBuilder<double?>(
-              valueListenable: _guide,
-              builder: (_, fraction, _) {
-                if (fraction == null) return const SizedBox.shrink();
-                final offset = extent * fraction + 2;
-                return Positioned(
-                  left: vertical ? offset : 0,
-                  top: vertical ? 0 : offset,
-                  width: vertical ? 2 : limits.maxWidth,
-                  height: vertical ? limits.maxHeight : 2,
-                  child: IgnorePointer(
-                    child: ColoredBox(
-                      key: const ValueKey('split-guide'),
-                      color: c.signal,
-                    ),
-                  ),
-                );
-              },
-            ),
+            Expanded(child: _pane(second, secondary: true)),
           ],
+        );
+        return ClipRect(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(
+                left: 0,
+                top: 0,
+                width: !_holdGrid && vertical ? boundary : limits.maxWidth,
+                height: !_holdGrid && !vertical ? boundary : limits.maxHeight,
+                child: _pane(primary),
+              ),
+              Positioned(
+                left: vertical ? boundary : 0,
+                top: vertical ? 0 : boundary,
+                right: 0,
+                bottom: 0,
+                child: RepaintBoundary(
+                  child: _reduced
+                      ? FadeTransition(
+                          opacity: _splitProgress.drive(
+                            CurveTween(curve: Curves.ease),
+                          ),
+                          child: incoming,
+                        )
+                      : SlideTransition(
+                          position: _splitProgress.drive(
+                            Tween<Offset>(
+                              begin: vertical
+                                  ? const Offset(1, 0)
+                                  : const Offset(0, 1),
+                              end: Offset.zero,
+                            ).chain(CurveTween(curve: Motion.drawer)),
+                          ),
+                          child: incoming,
+                        ),
+                ),
+              ),
+              ValueListenableBuilder<double?>(
+                valueListenable: _guide,
+                builder: (_, fraction, _) {
+                  if (fraction == null) return const SizedBox.shrink();
+                  final offset = extent * fraction + 2;
+                  return Positioned(
+                    left: vertical ? offset : 0,
+                    top: vertical ? 0 : offset,
+                    width: vertical ? 2 : limits.maxWidth,
+                    height: vertical ? limits.maxHeight : 2,
+                    child: IgnorePointer(
+                      child: ColoredBox(
+                        key: const ValueKey('split-guide'),
+                        color: c.signal,
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ),
         );
       },
     );
@@ -1362,6 +1440,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     FocusManager.instance.removeListener(_trackPane);
     _strip.dispose();
     _guide.dispose();
+    _splitProgress.dispose();
     _paneKeys.clear();
     _tabKeys.clear();
     _filter.dispose();

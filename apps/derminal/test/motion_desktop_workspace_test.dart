@@ -75,6 +75,132 @@ void main() {
       )
       .fold(1.0, (a, f) => a * f.opacity.value);
 
+  Future<void> chooseSplit(WidgetTester tester, {bool vertical = true}) async {
+    await tester.tap(
+      find.byTooltip(vertical ? 'Split into columns' : 'Split into rows'),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(SimpleDialogOption, 'Second'));
+    await tester.pump();
+  }
+
+  void finalSizes(ClientHost host, List<String> ids) {
+    final changes = host.sent('resize');
+    expect(changes, hasLength(ids.length));
+    for (final id in ids) {
+      final message = changes.singleWhere((m) => m['sid'] == id);
+      final terminal = host.app.terminalFor(id)!.terminal;
+      expect(
+        (message['cols'], message['rows']),
+        (terminal.viewWidth, terminal.viewHeight),
+      );
+    }
+    host.messages.clear();
+  }
+
+  for (final vertical in [true, false]) {
+    for (final reduced in [true, false]) {
+      testWidgets(
+        'split holds both grids until open and close finish, vertical=$vertical reduced=$reduced',
+        (tester) async {
+          final host = await _start(
+            tester,
+            motion: reduced ? MotionPreference.reduced : MotionPreference.full,
+          );
+          await tester.tap(find.byType(TerminalView));
+          await tester.pumpAndSettle();
+          final state = tester.state(panes);
+          final focus = FocusManager.instance.primaryFocus;
+          final original = tester.getRect(panes);
+          final duration = reduced ? Motion.fade : Motion.panel;
+          double position() => vertical
+              ? tester.getTopLeft(panes.last).dx
+              : tester.getTopLeft(panes.last).dy;
+          await chooseSplit(tester, vertical: vertical);
+          await tester.pump(duration ~/ 2);
+          expect(host.sent('resize'), isEmpty);
+          expect(tester.getRect(panes.first), original);
+          final moving = position();
+          if (reduced)
+            expect(opacity(tester, panes.last), inExclusiveRange(0, 1));
+          await tester.pump(duration ~/ 2 + const Duration(milliseconds: 1));
+          await tester.pump();
+          final end = position();
+          expect(moving, reduced ? equals(end) : greaterThan(end));
+          finalSizes(host, [first, second]);
+          await tester.pumpAndSettle();
+          expect(tester.state(panes.first), same(state));
+          expect(FocusManager.instance.primaryFocus, same(focus));
+          final splitRect = tester.getRect(panes.first);
+          await tester.tap(find.byTooltip('Remove split pane'));
+          await tester.pump();
+          await tester.pump(duration ~/ 2);
+          expect(position(), closeTo(moving, .1));
+          expect(tester.getRect(panes.first), splitRect);
+          expect(host.sent('resize'), isEmpty);
+          await tester.pump(duration ~/ 2 + const Duration(milliseconds: 1));
+          await tester.pump();
+          expect(panes, findsOneWidget);
+          expect(tester.getRect(panes), original);
+          finalSizes(host, [first]);
+          await tester.pumpAndSettle();
+          expect(host.sent('resize'), isEmpty);
+          expect(tester.state(panes), same(state));
+          expect(FocusManager.instance.primaryFocus, same(focus));
+          expect(tester.binding.transientCallbackCount, 0);
+        },
+      );
+    }
+  }
+
+  testWidgets('reversing a split during entry never rewraps the grid', (
+    tester,
+  ) async {
+    final host = await _start(tester);
+    await chooseSplit(tester);
+    await tester.pump(Motion.panel ~/ 2);
+    final middle = tester.getRect(panes.last);
+    tester
+        .widget<ToolButton>(
+          find.byWidgetPredicate(
+            (w) => w is ToolButton && w.label == 'Remove split pane',
+          ),
+        )
+        .onPressed!();
+    await tester.pump();
+    expect(tester.getRect(panes.last), middle);
+    await tester.pump(Motion.panel ~/ 4);
+    expect(tester.getRect(panes.last).left, greaterThan(middle.left));
+    await tester.pump(Motion.panel);
+    expect(panes, findsOneWidget);
+    expect(host.sent('resize'), isEmpty);
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('keyboard chooser and split changes take one frame', (
+    tester,
+  ) async {
+    final host = await _start(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    void activate(String label) => tester
+        .widget<ToolButton>(
+          find.byWidgetPredicate((w) => w is ToolButton && w.label == label),
+        )
+        .onPressed!();
+    activate('Split into columns');
+    await tester.pump();
+    final option = find.widgetWithText(SimpleDialogOption, 'Second');
+    expect(ModalRoute.of(tester.element(option))!.animation!.value, 1);
+    tester.widget<SimpleDialogOption>(option).onPressed!();
+    await tester.pump();
+    finalSizes(host, [first, second]);
+    activate('Remove split pane');
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(panes, findsOneWidget);
+    finalSizes(host, [first]);
+  });
   for (final reduced in [false, true]) {
     testWidgets(
       'new tab fades, rows and neighbors follow clicks, reduced=$reduced',
