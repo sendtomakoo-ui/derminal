@@ -75,6 +75,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   bool _openImeOnControl = false;
   bool _imeEnabled = false;
   String? _composing;
+  String? _failedDraft;
   ({int pointer, Offset position, Duration time})? _tap;
   int _hit = -1;
   double? _pinchStart;
@@ -150,6 +151,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     super.didUpdateWidget(oldWidget);
     final terminalChanged = _bound != handle.terminal;
     final sessionChanged = oldWidget.session.sid != session.sid;
+    if (sessionChanged || oldWidget.app != app) _failedDraft = null;
     if (oldWidget.app != app) {
       oldWidget.app.removeListener(_checkTarget);
       app.addListener(_checkTarget);
@@ -580,7 +582,12 @@ class _TerminalPaneState extends State<TerminalPane> {
         !_validTarget) {
       return;
     }
-    if (_pasteText(data?.text ?? '') && widget.mobile) {
+    final text = data?.text;
+    if (text == null || text.isEmpty) {
+      _notice('Clipboard is empty.');
+      return;
+    }
+    if (_pasteText(text) && widget.mobile) {
       handle.controller.clearSelection();
     }
   }
@@ -876,7 +883,23 @@ class _TerminalPaneState extends State<TerminalPane> {
   Future<void> _composer() async {
     if (!_validTarget) return;
     final epoch = _inputEpoch;
-    var text = '';
+    final target = handle;
+    var text = _failedDraft ?? '';
+    String? error;
+
+    String? send() {
+      if (!mounted || epoch != _inputEpoch || !_validTarget) {
+        return 'Session control changed. Reopen Compose after taking control.';
+      }
+      if (text.replaceAll(_pasteControls, '').isEmpty) {
+        return 'Enter some text to send.';
+      }
+      final before = app.alertSerial;
+      if (_pasteText(text, enter: true)) return null;
+      if (before != app.alertSerial && app.alert != null) return app.alert;
+      return 'Could not send. Check the connection and try again.';
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -885,37 +908,50 @@ class _TerminalPaneState extends State<TerminalPane> {
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Compose text', style: Theme.of(sheet).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              TextField(
-                onChanged: (value) => text = value,
-                keyboardType: TextInputType.multiline,
-                autofocus: true,
-                minLines: 2,
-                maxLines: 6,
-                decoration: const InputDecoration(
-                  hintText: 'DERMINAL sends Enter after your text.',
+          child: StatefulBuilder(
+            builder: (context, update) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Compose text',
+                  style: Theme.of(sheet).textTheme.titleLarge,
                 ),
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: () {
-                    if (!mounted || epoch != _inputEpoch || !_validTarget) {
-                      return;
-                    }
-                    if (_pasteText(text, enter: true)) Navigator.pop(sheet);
-                  },
-                  icon: const Icon(Icons.send),
-                  label: const Text('Send with Enter'),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: text,
+                  onChanged: (value) => text = value,
+                  keyboardType: TextInputType.multiline,
+                  autofocus: true,
+                  minLines: 2,
+                  maxLines: 6,
+                  decoration: InputDecoration(
+                    hintText: 'DERMINAL sends Enter after your text.',
+                    errorText: error,
+                    errorMaxLines: 3,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: () {
+                      final message = send();
+                      if (mounted && handle == target) {
+                        _failedDraft = message == null ? null : text;
+                      }
+                      if (message == null) {
+                        Navigator.pop(sheet);
+                      } else {
+                        update(() => error = message);
+                      }
+                    },
+                    icon: const Icon(Icons.send),
+                    label: const Text('Send with Enter'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1040,8 +1076,10 @@ class _TerminalPaneState extends State<TerminalPane> {
       autofocus: compact || (!widget.search && (active || _canTakeControl)),
       readOnly: !active,
       autoResize: compact && active,
-      // xterm omits the hardware focus listener entirely when read-only.
-      hardwareKeyboardOnly: active,
+      shortcuts: active ? const <ShortcutActivator, Intent>{} : null,
+      // On Windows, leave printable keys to the text client (including IME).
+      // Mobile already has a separate text client and hardware listener.
+      hardwareKeyboardOnly: active && widget.mobile,
       onKeyEvent: _keyEvent,
       onSecondaryTapUp: (details, _) =>
           unawaited(_contextMenu(details.globalPosition)),

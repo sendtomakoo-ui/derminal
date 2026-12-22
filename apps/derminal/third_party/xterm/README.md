@@ -9,3 +9,5 @@ Local changes:
 - Reset alternate-screen scrolling when the screen or terminal changes.
 - Use terminal-local wheel positions and screen rows for mouse reports;
   encode legacy rows as one-based exactly once.
+- Encode Alt+letter as lowercase unless Shift is held.
+- Preserve interior blank cells in extracted text, excluding wide glyph fillers.

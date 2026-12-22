@@ -331,11 +331,17 @@ class BufferLine with IndexedItem {
       to = _length;
     }
 
+    var end = _length;
+    while (end > 0 && getCodePoint(end - 1) == 0) {
+      end--;
+    }
     final builder = StringBuffer();
-    for (var i = from; i < to; i++) {
+    for (var i = from; i < to && i < end; i++) {
       final codePoint = getCodePoint(i);
-      final width = getWidth(i);
-      if (codePoint != 0 && i + width <= to) {
+      if (codePoint == 0) {
+        // A wide glyph's second cell is a placeholder, not a gap.
+        if (i == 0 || getWidth(i - 1) != 2) builder.write(' ');
+      } else if (i + getWidth(i) <= to) {
         builder.writeCharCode(codePoint);
       }
     }
