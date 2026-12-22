@@ -332,7 +332,8 @@ void main() {
       final render = view.renderTerminal;
       final grid = app.currentTerminal!.terminal;
       expect((grid.viewWidth, grid.viewHeight), (132, 30));
-      expect(tester.getSize(find.byType(TerminalView)).width, 360);
+      const gutter = 6.0;
+      expect(tester.getSize(find.byType(TerminalView)).width, 360 - 2 * gutter);
       expect(
         grid.viewWidth * render.cellSize.width,
         lessThanOrEqualTo(render.size.width),
@@ -343,7 +344,7 @@ void main() {
       );
       expect(
         view.globalCursorRect.left,
-        closeTo(app.themeSpec.layout.terminalPadding, .01),
+        closeTo(gutter + app.themeSpec.layout.terminalPadding, .01),
       );
       expect(app.sent('resize'), isEmpty);
     },

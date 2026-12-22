@@ -175,8 +175,9 @@ class _ThemeEditorPageState extends State<ThemeEditorPage> {
             notice,
           );
         } on PlatformException {
-          if (mounted)
+          if (mounted) {
             _message('DERMINAL could not read the clipboard.', notice);
+          }
         }
     }
   }

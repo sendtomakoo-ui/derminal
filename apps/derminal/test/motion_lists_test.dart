@@ -38,7 +38,7 @@ void main() {
       await tester.tap(find.text('Audit log'));
       await tester.pumpAndSettle();
       expect(
-        find.descendant(of: find.byType(TabBarView), matching: builderRows()),
+        find.descendant(of: find.byType(Dialog), matching: builderRows()),
         findsWidgets,
       );
       expect(find.text('record 99'), findsNothing);
