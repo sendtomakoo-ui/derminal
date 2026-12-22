@@ -211,10 +211,7 @@ internal sealed class SessionManager
             {
                 var stored = _store.Names().GetValueOrDefault(saved);
                 var found = stored.Local ? null : _discovery.Find(saved);
-                // A shell's first folder can differ from the cwd reported by SessionStart.
-                bool automatic = previous is null || previous.Title == Path.GetFileName(previous.Cwd) ||
-                    (previous.Kind == "powershell" && previous.Title == Path.GetFileName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
-                title = ChosenName(stored, found) ?? (automatic ? null : previous?.Title) ?? found?.Title;
+                title = ChosenName(stored, found) ?? (previous?.HasAutomaticTitle() == false ? previous.Title : null) ?? found?.Title;
                 chosenTitle = stored.Local;
             }
 

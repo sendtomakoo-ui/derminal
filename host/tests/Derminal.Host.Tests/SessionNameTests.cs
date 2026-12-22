@@ -176,7 +176,7 @@ public sealed partial class WssIntegrationTests
     [Theory]
     [InlineData(null, "Named in Claude")]
     [InlineData("Older card title", "Named in Claude")]
-    public async Task ResumePrefersAChosenNameOverTheFolderName(string? title, string expected)
+    public async Task ResumePrefersClaudeOverACopiedCardTitle(string? title, string expected)
     {
         var claudeSessionId = Guid.NewGuid();
         await using var host = await TestHost.StartAsync(CmdReader, store => store.Save(new SessionItem(Guid.NewGuid(), claudeSessionId,

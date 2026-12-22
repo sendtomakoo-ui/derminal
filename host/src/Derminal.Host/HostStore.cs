@@ -39,9 +39,9 @@ internal sealed class HostStore : IDisposable
                     device_id TEXT, sid TEXT, ip TEXT);
                 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS theme (id INTEGER PRIMARY KEY CHECK(id = 1), value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS names (claude_session_id TEXT PRIMARY KEY, title TEXT NOT NULL, local INTEGER NOT NULL);
                 """);
             MigrateSessions();
+            MigrateNames();
             // Trim legacy logs once. This store is the only writer; subsequent inserts evict by primary key.
             Execute(TrimFailures, ("$limit", FailureLimit));
             Execute("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET $limit)",
@@ -88,6 +88,36 @@ internal sealed class HostStore : IDisposable
         {
             query.CommandText = index;
             query.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+    }
+
+    private void MigrateNames()
+    {
+        using var query = Command("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='names'");
+        if (query.ExecuteScalar() is not null)
+        {
+            return;
+        }
+
+        // Before 1.3, a non-folder card title was always chosen in DERMINAL. Later cards can copy AI suggestions.
+        var cards = Sessions();
+        using var transaction = _db.BeginTransaction();
+        query.Transaction = transaction;
+        query.CommandText = "CREATE TABLE names (claude_session_id TEXT PRIMARY KEY, title TEXT NOT NULL, local INTEGER NOT NULL)";
+        query.ExecuteNonQuery();
+        query.CommandText = "INSERT INTO names(claude_session_id, title, local) VALUES($id, $title, 1)";
+        foreach (var group in cards.Where(item => item.ClaudeSessionId is not null).GroupBy(item => item.ClaudeSessionId))
+        {
+            var latest = group.MaxBy(item => item.LastActivityAt)!;
+            if (!latest.HasAutomaticTitle())
+            {
+                query.Parameters.Clear();
+                query.Parameters.AddWithValue("$id", group.Key);
+                query.Parameters.AddWithValue("$title", latest.Title);
+                query.ExecuteNonQuery();
+            }
         }
 
         transaction.Commit();
@@ -323,4 +353,9 @@ internal sealed record SessionItem(Guid Sid, [property: JsonIgnore(Condition = J
     string Title, string Cwd, string Group, bool Pinned,
     string Kind, string Status, DateTimeOffset StartedAt, DateTimeOffset LastActivityAt, int? ExitCode,
     string? Model, TokenUsage? Usage, string? Controller, int Cols, int Rows, ulong Offset, string? Reason = null,
-    Guid? ControllerConnectionId = null, string? Activity = null, string? ControllerName = null, string? SavedTitle = null);
+    Guid? ControllerConnectionId = null, string? Activity = null, string? ControllerName = null, string? SavedTitle = null)
+{
+    // SessionStart may have changed a shell's cwd since the profile folder supplied its title.
+    public bool HasAutomaticTitle() => Title == Path.GetFileName(Cwd) || Title == Cwd ||
+        (Kind == "powershell" && Title == Path.GetFileName(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
+}
