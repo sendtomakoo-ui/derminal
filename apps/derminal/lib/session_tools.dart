@@ -622,31 +622,34 @@ class SessionList extends StatelessWidget {
         ),
       );
     }
-    return ListView(
+    final rows = <Object>[
+      for (final group in groups) ...[group.label, ...group.sessions],
+    ];
+    return ListView.builder(
       padding: EdgeInsets.only(bottom: app.desktop ? c.layout.spacing : 80),
-      children: [
-        for (final group in groups) ...[
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              c.layout.spacing,
-              c.layout.spacing,
-              c.layout.spacing,
-              4,
-            ),
-            child: Text(
-              group.label,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.muted,
-                fontWeight: FontWeight.w600,
-                fontSize: 12,
-              ),
+      itemCount: rows.length,
+      itemBuilder: (_, index) {
+        final row = rows[index];
+        if (row is Session)
+          return _SessionRow(app: app, session: row, dense: dense);
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            c.layout.spacing,
+            c.layout.spacing,
+            c.layout.spacing,
+            4,
+          ),
+          child: Text(
+            row as String,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.muted,
+              fontWeight: FontWeight.w600,
+              fontSize: 12,
             ),
           ),
-          for (final session in group.sessions)
-            _SessionRow(app: app, session: session, dense: dense),
-        ],
-      ],
+        );
+      },
     );
   }
 }
@@ -921,10 +924,12 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
                   .any((field) => field.toLowerCase().contains(query)),
         )
         .toList();
-    final live = app.sessions.values.where((s) => app.shownStatus(s).isLive);
-    final disconnected = app.sessions.values.where(
-      (s) => app.shownStatus(s) == SessionStatus.disconnected,
-    );
+    final live = app.sessions.values
+        .where((s) => app.shownStatus(s).isLive)
+        .toList();
+    final disconnected = app.sessions.values
+        .where((s) => app.shownStatus(s) == SessionStatus.disconnected)
+        .toList();
     return Column(
       children: [
         Padding(
@@ -951,63 +956,100 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
         ),
         const Divider(),
         Expanded(
-          child: ListView(
-            children: [
-              _discoveryLabel(context, 'Live DERMINAL sessions'),
-              for (final session in live)
-                ListTile(
-                  title: Text(session.title),
-                  subtitle: session.cwd == null ? null : Text(session.cwd!),
-                  trailing: StatusPill(session.status),
-                  onTap: () => _openDiscovered(context, app, session.sid),
-                ),
-              if (live.isEmpty)
-                const _NoEntries('DERMINAL has no live sessions.'),
-              _discoveryLabel(
-                context,
-                'Live external sessions (cannot attach here)',
+          child: CustomScrollView(
+            slivers: [
+              SliverList.list(
+                children: [_discoveryLabel(context, 'Live DERMINAL sessions')],
               ),
-              for (final entry in app.external) _found(entry, resume: false),
-              if (app.external.isEmpty && app.discoveryLoaded)
-                const _NoEntries('The host found no live external sessions.'),
-              _discoveryLabel(context, 'Saved conversations'),
-              if (app.resumable.isNotEmpty || query.isNotEmpty)
-                Padding(
-                  padding: EdgeInsets.all(
-                    DerminalTheme.of(context).layout.spacing,
+              SliverList.builder(
+                itemCount: live.length,
+                itemBuilder: (_, index) {
+                  final session = live[index];
+                  return ListTile(
+                    title: Text(session.title),
+                    subtitle: session.cwd == null ? null : Text(session.cwd!),
+                    trailing: StatusPill(session.status),
+                    onTap: () => _openDiscovered(context, app, session.sid),
+                  );
+                },
+              ),
+              SliverList.list(
+                children: [
+                  if (live.isEmpty)
+                    const _NoEntries('DERMINAL has no live sessions.'),
+                  _discoveryLabel(
+                    context,
+                    'Live external sessions (cannot attach here)',
                   ),
-                  child: FilterField(
-                    label: 'Search conversations',
-                    hint: 'Title, folder or date',
-                    controller: _filter,
-                    onChanged: () => setState(() {}),
-                  ),
-                ),
-              for (final entry in saved) _found(entry, resume: true),
-              if (saved.isEmpty && app.resumable.isNotEmpty)
-                const _NoEntries('No matching conversations'),
-              if (app.resumable.isEmpty && app.discoveryLoaded)
-                const _NoEntries(
-                  'The host found no saved conversations to resume.',
-                ),
-              _discoveryLabel(context, 'Disconnected sessions'),
-              for (final session in disconnected)
-                ListTile(
-                  title: Text(session.title),
-                  subtitle: session.cwd == null ? null : Text(session.cwd!),
-                  trailing: canResumeSession(app, session)
-                      ? TextButton(
-                          onPressed: () {
-                            resumeSession(app, session);
-                            Navigator.pop(context);
-                          },
-                          child: const Text('Resume'),
-                        )
-                      : null,
-                  onTap: () => _openDiscovered(context, app, session.sid),
-                ),
-              if (disconnected.isEmpty)
-                const _NoEntries('No sessions are disconnected.'),
+                ],
+              ),
+              SliverList.builder(
+                itemCount: app.external.length,
+                itemBuilder: (_, index) =>
+                    _found(app.external[index], resume: false),
+              ),
+              SliverList.list(
+                children: [
+                  if (app.external.isEmpty && app.discoveryLoaded)
+                    const _NoEntries(
+                      'The host found no live external sessions.',
+                    ),
+                  _discoveryLabel(context, 'Saved conversations'),
+                  if (app.resumable.isNotEmpty || query.isNotEmpty)
+                    Padding(
+                      padding: EdgeInsets.all(
+                        DerminalTheme.of(context).layout.spacing,
+                      ),
+                      child: FilterField(
+                        label: 'Search conversations',
+                        hint: 'Title, folder or date',
+                        controller: _filter,
+                        onChanged: () => setState(() {}),
+                      ),
+                    ),
+                ],
+              ),
+              SliverList.builder(
+                itemCount: saved.length,
+                itemBuilder: (_, index) => _found(saved[index], resume: true),
+              ),
+              SliverList.list(
+                children: [
+                  if (saved.isEmpty && app.resumable.isNotEmpty)
+                    const _NoEntries('No matching conversations'),
+                  if (app.resumable.isEmpty && app.discoveryLoaded)
+                    const _NoEntries(
+                      'The host found no saved conversations to resume.',
+                    ),
+                  _discoveryLabel(context, 'Disconnected sessions'),
+                ],
+              ),
+              SliverList.builder(
+                itemCount: disconnected.length,
+                itemBuilder: (_, index) {
+                  final session = disconnected[index];
+                  return ListTile(
+                    title: Text(session.title),
+                    subtitle: session.cwd == null ? null : Text(session.cwd!),
+                    trailing: canResumeSession(app, session)
+                        ? TextButton(
+                            onPressed: () {
+                              resumeSession(app, session);
+                              Navigator.pop(context);
+                            },
+                            child: const Text('Resume'),
+                          )
+                        : null,
+                    onTap: () => _openDiscovered(context, app, session.sid),
+                  );
+                },
+              ),
+              SliverList.list(
+                children: [
+                  if (disconnected.isEmpty)
+                    const _NoEntries('No sessions are disconnected.'),
+                ],
+              ),
             ],
           ),
         ),
@@ -1530,72 +1572,83 @@ class _AuditLogState extends State<_AuditLog> {
                       .contains(query)),
         )
         .toList();
-    return ListView(
-      children: [
-        ListTile(
-          title: const Text('Host activity'),
-          trailing: ToolButton(
-            'Refresh audit log',
-            Icons.refresh,
-            app.online ? app.loadAudit : null,
-            dense: true,
-          ),
-        ),
-        Padding(
-          padding: EdgeInsets.symmetric(horizontal: gap),
-          child: Column(
-            children: [
-              FilterField(
-                label: 'Search audit log',
-                hint: 'Event, client, session, date or IP address',
-                controller: _filter,
-                onChanged: () => setState(() {}),
+    return CustomScrollView(
+      slivers: [
+        SliverList.list(
+          children: [
+            ListTile(
+              title: const Text('Host activity'),
+              trailing: ToolButton(
+                'Refresh audit log',
+                Icons.refresh,
+                app.online ? app.loadAudit : null,
+                dense: true,
               ),
-              Row(
+            ),
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: gap),
+              child: Column(
                 children: [
-                  _choices(
-                    'All events',
-                    _event,
-                    app.audit.map(_eventLabel),
-                    (v) => _event = v,
+                  FilterField(
+                    label: 'Search audit log',
+                    hint: 'Event, client, session, date or IP address',
+                    controller: _filter,
+                    onChanged: () => setState(() {}),
                   ),
-                  SizedBox(width: gap),
-                  _choices(
-                    'All clients',
-                    _client,
-                    app.audit.map((r) => text(r['deviceId'])),
-                    (v) => _client = v,
-                  ),
-                  SizedBox(width: gap),
-                  _choices(
-                    'All sessions',
-                    _session,
-                    app.audit.map((r) => text(r['sid'])),
-                    (v) => _session = v,
+                  Row(
+                    children: [
+                      _choices(
+                        'All events',
+                        _event,
+                        app.audit.map(_eventLabel),
+                        (v) => _event = v,
+                      ),
+                      SizedBox(width: gap),
+                      _choices(
+                        'All clients',
+                        _client,
+                        app.audit.map((r) => text(r['deviceId'])),
+                        (v) => _client = v,
+                      ),
+                      SizedBox(width: gap),
+                      _choices(
+                        'All sessions',
+                        _session,
+                        app.audit.map((r) => text(r['sid'])),
+                        (v) => _session = v,
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
-          ),
+            ),
+            if (records.isEmpty && app.audit.isNotEmpty)
+              const _NoEntries('No matching events'),
+            if (app.audit.isEmpty)
+              _NoEntries(
+                app.auditLoaded
+                    ? 'The audit log is empty.'
+                    : 'The host has not sent the audit log.',
+              ),
+          ],
         ),
-        if (records.isEmpty && app.audit.isNotEmpty)
-          const _NoEntries('No matching events'),
-        if (app.audit.isEmpty)
-          _NoEntries(
-            app.auditLoaded
-                ? 'The audit log is empty.'
-                : 'The host has not sent the audit log.',
-          ),
-        for (final record in records)
-          ListTile(
-            dense: true,
-            title: Text(_eventLabel(record)),
-            subtitle: Text(_details(record)),
-          ),
+        SliverList.builder(
+          itemCount: records.length,
+          itemBuilder: (_, index) {
+            final record = records[index];
+            return ListTile(
+              dense: true,
+              title: Text(_eventLabel(record)),
+              subtitle: Text(_details(record)),
+            );
+          },
+        ),
         if (app.online && app.hasOlderAudit)
-          TextButton(
-            onPressed: () => app.loadAudit(older: true),
-            child: const Text('Load older events'),
+          SliverToBoxAdapter(
+            child: TextButton(
+              onPressed: () => app.loadAudit(older: true),
+              child: const Text('Load older events'),
+            ),
           ),
       ],
     );

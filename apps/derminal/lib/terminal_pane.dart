@@ -230,7 +230,22 @@ class _TerminalPaneState extends State<TerminalPane> {
     }
   }
 
+  // Only the most recent read-only measurements are needed for a pane.
+  (double, int, TextStyle)? _fitKey;
+  late double _fitSize;
+  TextStyle? _cellStyle;
+  late double _cellWidth;
+
   double _fitMobileFont(double available, TerminalStyle style) {
+    final key = (available, _bound.viewWidth, style.toTextStyle());
+    if (_fitKey != key) {
+      _fitSize = _measureMobileFont(available, style);
+      _fitKey = key;
+    }
+    return _fitSize;
+  }
+
+  double _measureMobileFont(double available, TerminalStyle style) {
     if (available <= 0) return style.fontSize;
 
     bool fits(double fontSize) {
@@ -1266,16 +1281,17 @@ class _TerminalPaneState extends State<TerminalPane> {
       final child = terminalView(terminalStyle);
       terminal = LayoutBuilder(
         builder: (context, constraints) {
-          final measure = TextPainter(
-            text: TextSpan(
-              text: 'mmmmmmmmmm',
-              style: terminalStyle.toTextStyle(),
-            ),
-            textDirection: TextDirection.ltr,
-          )..layout();
-          final width =
-              measure.width / 10 * _bound.viewWidth + padding.horizontal;
-          measure.dispose();
+          final style = terminalStyle.toTextStyle();
+          if (style != _cellStyle) {
+            final measure = TextPainter(
+              text: TextSpan(text: 'mmmmmmmmmm', style: style),
+              textDirection: TextDirection.ltr,
+            )..layout();
+            _cellWidth = measure.width / 10;
+            _cellStyle = style;
+            measure.dispose();
+          }
+          final width = _cellWidth * _bound.viewWidth + padding.horizontal;
           if (width <= constraints.maxWidth) return child;
           return SingleChildScrollView(
             scrollDirection: Axis.horizontal,
