@@ -9,6 +9,10 @@ internal sealed class HostStore : IDisposable
     private const int AuditLimit = 10_000;
     // Anyone who can reach a listener can cause failures, so they may fill only this share of the log.
     private const int FailureLimit = 1_000;
+    private const string TrimFailures = """
+        DELETE FROM audit WHERE event IN ('auth_failure', 'pair_denied') AND id <= (
+            SELECT id FROM audit WHERE event IN ('auth_failure', 'pair_denied') ORDER BY id DESC LIMIT 1 OFFSET $limit)
+        """;
     private int _auditCount;
     private readonly SqliteConnection _db;
     private readonly object _gate = new();
@@ -39,6 +43,7 @@ internal sealed class HostStore : IDisposable
                 """);
             MigrateSessions();
             // Trim legacy logs once. This store is the only writer; subsequent inserts evict by primary key.
+            Execute(TrimFailures, ("$limit", FailureLimit));
             Execute("DELETE FROM audit WHERE id <= (SELECT id FROM audit ORDER BY id DESC LIMIT 1 OFFSET $limit)",
                 ("$limit", AuditLimit));
             using var count = Command("SELECT COUNT(*) FROM audit");
@@ -251,10 +256,7 @@ internal sealed class HostStore : IDisposable
             int removed = 0;
             if (failure)
             {
-                command.CommandText = """
-                    DELETE FROM audit WHERE event IN ('auth_failure', 'pair_denied') AND id <= (
-                        SELECT id FROM audit WHERE event IN ('auth_failure', 'pair_denied') ORDER BY id DESC LIMIT 1 OFFSET $limit)
-                    """;
+                command.CommandText = TrimFailures;
                 command.Parameters.AddWithValue("$limit", FailureLimit);
                 removed = command.ExecuteNonQuery();
             }
