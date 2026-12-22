@@ -139,7 +139,10 @@ class _MiddleScrollState extends State<MiddleScroll>
       _ticker.stop();
       return;
     }
-    _speed = (delta.dy - delta.dy.sign * _deadZone) * 8;
+    _speed = ((delta.dy - delta.dy.sign * _deadZone) * 8).clamp(
+      -2400.0,
+      2400.0,
+    );
     if (!_ticker.isActive) {
       _lastTick = Duration.zero;
       _ticker.start();
@@ -155,7 +158,8 @@ class _MiddleScrollState extends State<MiddleScroll>
         (elapsed - _lastTick).inMicroseconds / Duration.microsecondsPerSecond;
     _lastTick = elapsed;
     if (seconds == 0) return;
-    final dy = _speed * seconds;
+    // Don't replay a delayed frame as a burst of terminal wheel reports.
+    final dy = _speed * seconds.clamp(0.0, .05);
     final view = _trackingView(target);
     if (view != null) {
       final height = view.renderTerminal.lineHeight;

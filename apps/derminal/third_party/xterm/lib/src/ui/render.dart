@@ -304,7 +304,13 @@ class RenderTerminal extends RenderBox with RelayoutWhenSystemFontsChangeMixin {
     TerminalMouseButtonState buttonState,
     Offset offset,
   ) {
-    final position = getCellOffset(offset);
+    // Selection uses absolute buffer rows, but applications see screen rows.
+    final col = (offset.dx - _padding.left) ~/ _painter.cellSize.width;
+    final row = (offset.dy - _padding.top) ~/ lineHeight;
+    final position = CellOffset(
+      col.clamp(0, _terminal.viewWidth - 1),
+      row.clamp(0, _terminal.viewHeight - 1),
+    );
     return _terminal.mouseInput(button, buttonState, position);
   }
 

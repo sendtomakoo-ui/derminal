@@ -45,6 +45,14 @@ class _TerminalScrollGestureHandlerState
   /// The variable that tracks the line offset in last scroll event. Used to
   /// determine how many the scroll events should be sent to the terminal.
   var lastLineOffset = 0;
+  var _scrollKey = UniqueKey();
+
+  void _resetScroll() {
+    isAltBuffer = widget.terminal.isUsingAltBuffer;
+    lastLineOffset = 0;
+    // Drop the infinite Scrollable's pixel offset and any pending fling too.
+    _scrollKey = UniqueKey();
+  }
 
   /// This variable tracks the last offset where the scroll gesture started.
   /// Used to calculate the cell offset of the terminal mouse event.
@@ -68,15 +76,14 @@ class _TerminalScrollGestureHandlerState
     if (oldWidget.terminal != widget.terminal) {
       oldWidget.terminal.removeListener(_onTerminalUpdated);
       widget.terminal.addListener(_onTerminalUpdated);
-      isAltBuffer = widget.terminal.isUsingAltBuffer;
+      _resetScroll();
     }
     super.didUpdateWidget(oldWidget);
   }
 
   void _onTerminalUpdated() {
     if (isAltBuffer != widget.terminal.isUsingAltBuffer) {
-      isAltBuffer = widget.terminal.isUsingAltBuffer;
-      setState(() {});
+      setState(_resetScroll);
     }
   }
 
@@ -119,12 +126,13 @@ class _TerminalScrollGestureHandlerState
 
     return Listener(
       onPointerSignal: (event) {
-        lastPointerPosition = event.position;
+        lastPointerPosition = event.localPosition;
       },
       onPointerDown: (event) {
-        lastPointerPosition = event.position;
+        lastPointerPosition = event.localPosition;
       },
       child: InfiniteScrollView(
+        key: _scrollKey,
         onScroll: _onScroll,
         child: widget.child,
       ),
