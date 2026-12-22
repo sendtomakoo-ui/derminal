@@ -268,7 +268,7 @@ internal sealed class ConPty : IAsyncDisposable
             string? failure = null;
             if (!input.Allowed())
             {
-                failure = "not_controller";
+                failure = Exited.IsCompleted ? "not_running" : "not_controller";
             }
             else
             {

@@ -81,7 +81,7 @@ Every authenticated connection subscribes to session metadata until disconnect. 
 
 The desktop restores tab order, active tab, split pane, orientation and divider position from local preferences only after the final snapshot page. Missing sessions are skipped.
 
-Terminal output subscriptions are separate and end on removal. Each connection has a 2 MiB send budget. A client that falls behind can receive a `reset` followed by replay from the oldest retained offset. A positive `reset.from` marks the pane’s history as trimmed until replay restarts at zero. Each `input` message is limited to 64 KiB of UTF-8 data. The client replaces unpaired UTF-16 surrogates with U+FFFD before sending JSON.
+Terminal output subscriptions are separate and end on removal. When a connection exceeds its 2 MiB send budget, the host resets the largest live backlogs first until the rest fit. After the ring wraps, a `reset` starts replay a quarter of the way into the retained bytes to leave room for incoming output. The host skips up to three UTF-8 continuation bytes and reports the resulting offset in `reset.from`. A positive `reset.from` marks the pane’s history as trimmed until replay restarts at zero. Each `input` message is limited to 64 KiB of UTF-8 data. Queued input refused after process exit returns `not_running`; a lost lease returns `not_controller`. The client replaces unpaired UTF-16 surrogates with U+FFFD before sending JSON.
 
 The client retries transient failures with jittered exponential backoff capped at 30 seconds. After 60 seconds of stable connection the next retry starts at the initial delay. On reconnect the client resubscribes from its last offset. Input without an acknowledgment is unconfirmed and never automatically resent.
 
