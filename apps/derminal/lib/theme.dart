@@ -262,14 +262,26 @@ ThemeData derminalTheme({
       trackColor: WidgetStatePropertyAll(s.surface),
       radius: Radius.circular(s.cornerRadius),
     ),
+    iconButtonTheme: const IconButtonThemeData(
+      style: ButtonStyle(backgroundBuilder: _pressFeedback),
+    ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(shape: shape),
+      style: FilledButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(shape: shape),
+      style: OutlinedButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(shape: shape),
+      style: TextButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
     ),
     dividerTheme: DividerThemeData(color: s.border, thickness: 1, space: 1),
     inputDecorationTheme: InputDecorationThemeData(
@@ -289,6 +301,45 @@ ThemeData derminalTheme({
       cursorColor: s.primary,
       selectionColor: s.primary.withValues(alpha: .28),
       selectionHandleColor: s.primary,
+    ),
+  );
+}
+
+// Scale the foreground only: the native ink, semantics and hit box stay put.
+Widget _pressFeedback(
+  BuildContext context,
+  Set<WidgetState> states,
+  Widget? child,
+) =>
+    _PressFeedback(pressed: states.contains(WidgetState.pressed), child: child);
+
+class _PressFeedback extends StatefulWidget {
+  const _PressFeedback({required this.pressed, required this.child});
+  final bool pressed;
+  final Widget? child;
+
+  @override
+  State<_PressFeedback> createState() => _PressFeedbackState();
+}
+
+class _PressFeedbackState extends State<_PressFeedback> {
+  // Material also synthesizes a pressed state for Enter and Space. Only a
+  // real pointer should shrink the content. Material drives the rebuilds.
+  bool _pointer = false;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _pointer = true,
+    onPointerUp: (_) => _pointer = false,
+    onPointerCancel: (_) => _pointer = false,
+    child: AnimatedScale(
+      scale: !Motion.reduced(context) && _pointer && widget.pressed
+          ? Motion.pressScale
+          : 1,
+      duration: Motion.press,
+      curve: Motion.out,
+      child: widget.child,
     ),
   );
 }
