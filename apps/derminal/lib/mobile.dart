@@ -20,7 +20,7 @@ class MobileWorkspace extends StatefulWidget {
 class _MobileWorkspaceState extends State<MobileWorkspace> {
   String? _searchSid;
   final _filter = TextEditingController();
-  bool? _live;
+  SessionFilter? _lifecycle;
   SessionActivity? _activity;
   AppState get app => widget.app;
 
@@ -158,18 +158,13 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                       ),
                     ),
                   ),
-                if (!session.status.isLive &&
-                    !session.status.hasExitResult &&
-                    canResume(app, session.claudeSessionId, session.cwd) &&
+                if (!session.status.hasExitResult &&
+                    canResumeSession(app, session) &&
                     !editingLandscape)
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
-                      onPressed: () => resumeSession(
-                        app,
-                        session.claudeSessionId,
-                        session.cwd,
-                      ),
+                      onPressed: () => resumeSession(app, session),
                       icon: const Icon(Icons.restart_alt),
                       label: const Text('Resume conversation'),
                     ),
@@ -247,7 +242,7 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                   : SessionList(
                       app: app,
                       filter: _filter.text,
-                      live: _live,
+                      lifecycle: _lifecycle,
                       activity: app.hostSupports('session_activity')
                           ? _activity
                           : null,
@@ -286,11 +281,15 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final live in [true, false])
+                for (final filter in SessionFilter.values)
                   chip(
-                    live ? 'Running' : 'Exited',
-                    _live == live,
-                    (on) => _live = on ? live : null,
+                    switch (filter) {
+                      SessionFilter.running => 'Running',
+                      SessionFilter.exited => 'Exited',
+                      SessionFilter.disconnected => 'Disconnected',
+                    },
+                    _lifecycle == filter,
+                    (on) => _lifecycle = on ? filter : null,
                   ),
                 if (app.hostSupports('session_activity'))
                   for (final activity in [
@@ -393,7 +392,7 @@ class _LockedWorkspaceState extends State<LockedWorkspace> {
     body: SafeArea(
       child: EmptyWorkspace(
         title: 'DERMINAL is locked',
-        message: 'Verify your identity to see your sessions.',
+        message: 'Use your screen lock or biometrics to see your sessions.',
         icon: Icons.lock_outline,
         action: FilledButton.icon(
           onPressed: _verifying ? null : _unlock,

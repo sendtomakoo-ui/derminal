@@ -1124,7 +1124,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   Widget _exitSummary(BuildContext context, DerminalColors c) {
     final reason = session.reason?.trim();
     final exitCode = session.exitCode;
-    final resume = canResume(app, session.claudeSessionId, session.cwd);
+    final resume = canResumeSession(app, session);
     return Material(
       color: c.deck,
       child: Padding(
@@ -1155,11 +1155,7 @@ class _TerminalPaneState extends State<TerminalPane> {
                 alignment: Alignment.centerRight,
                 child: TextButton(
                   onPressed: resume
-                      ? () => resumeSession(
-                          app,
-                          session.claudeSessionId,
-                          session.cwd,
-                        )
+                      ? () => resumeSession(app, session)
                       : () => closeSession(context, app, session),
                   child: Text(resume ? 'Resume conversation' : 'Close session'),
                 ),

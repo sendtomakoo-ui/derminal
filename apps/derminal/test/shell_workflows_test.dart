@@ -632,10 +632,15 @@ void main() {
     await _shortcut(tester, LogicalKeyboardKey.keyF, shift: true);
     expect(second.focusNode!.hasFocus, isTrue);
     await _shortcut(tester, LogicalKeyboardKey.keyW);
+    await tester.pumpAndSettle();
+    expect(app.sent('close'), isEmpty);
+    expect(find.text('Close active session?'), findsOneWidget);
+    await tester.tap(find.text('Close session'));
+    await tester.pumpAndSettle();
     expect(app.sent('close').single, {
       't': 'close',
       'sid': _second,
-      'force': false,
+      'force': true,
     });
   });
 

@@ -313,7 +313,9 @@ void main() {
     expect(app.input(_sid, '${'é' * 32768}a'), isFalse);
     final id = link.messages('input').single['id'];
     await link.receive('nack', {'id': id, 'reason': 'input_busy'});
-    expect(app.rejected, {_sid: 'input_busy'});
+    expect(app.rejected, {
+      _sid: 'The terminal is busy. Try again in a moment.',
+    });
     app.clearInputNotice(_sid);
     await link.receive('nack', {'id': id, 'reason': 'invalid_request'});
     await link.drop();
@@ -409,43 +411,19 @@ void main() {
     },
   );
 
-  test(
-    'biometric setup distinguishes missing hardware from no enrollment',
-    () async {
-      TestWidgetsFlutterBinding.ensureInitialized();
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const channel = MethodChannel('plugins.flutter.io/local_auth');
-      var available = <String>[];
-      messenger.setMockMethodCallHandler(
-        channel,
-        (call) async => switch (call.method) {
-          'getAvailableBiometrics' => available,
-          'isDeviceSupported' =>
-            true, // A PIN alone also counts as device support.
-          _ => throw UnimplementedError(),
-        },
-      );
-      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-      final phone = AppState(desktop: false);
-      addTearDown(phone.dispose);
-
-      await phone.setBiometrics(true);
-      expect(
-        phone.alert,
-        'This phone does not support fingerprint or face unlock.',
-      );
-      expect(phone.useBiometrics, isFalse);
-
-      available = ['undefined']; // Hardware present, nothing enrolled.
-      await phone.setBiometrics(true);
-      expect(
-        phone.alert,
-        'Set up fingerprint or face unlock in Android settings.',
-      );
-      expect(phone.useBiometrics, isFalse);
-    },
-  );
+  test('app lock setup requires a device screen lock', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('plugins.flutter.io/local_auth');
+    messenger.setMockMethodCallHandler(channel, (call) async => false);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final phone = AppState(desktop: false);
+    addTearDown(phone.dispose);
+    await phone.setBiometrics(true);
+    expect(phone.alert, 'Set up a screen lock in Android settings.');
+    expect(phone.useBiometrics, isFalse);
+  });
 
   test('a later preference failure cannot bypass biometric lock', () async {
     SharedPreferencesAsyncPlatform.instance =
@@ -607,20 +585,21 @@ void main() {
     final link = await connect();
     expect(app.syncTheme, isTrue);
     expect(link.messages('theme_get'), hasLength(1));
-    app.setFont(19);
+    app.setDark(false);
     final sent = link.messages('theme_set').single;
     expect(sent, {
       't': 'theme_set',
       'json': jsonDecode(app.themeSpec.encode()),
     });
+    app.setFont(19);
     await link.receive('theme', {'json': null});
     expect(app.fontSize, 19);
     final remote = app.themeSpec.copyWith(fontSize: 13);
     await link.receive('theme', {'json': remote.toJson()});
-    expect(app.fontSize, 13);
+    expect(app.fontSize, 19);
     await link.receive('theme', {'json': 'x' * 65537});
     expect(app.online, isTrue);
-    expect(app.fontSize, 13);
+    expect(app.fontSize, 19);
     expect(link.messages('theme_set'), hasLength(1));
     app.setThemeSync(false);
     app.setFont(15);

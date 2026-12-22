@@ -6,6 +6,8 @@ import 'dart:ui' show AppLifecycleState;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/services.dart'
+    show MethodChannel, MissingPluginException, PlatformException;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -228,6 +230,17 @@ class AppState extends ChangeNotifier {
   bool discoveryLoaded = false;
   bool devicesLoaded = false;
   bool auditLoaded = false;
+  int? _auditBefore;
+  bool get hasOlderAudit =>
+      hostSupports('audit_paging') && _auditBefore != null;
+
+  void loadAudit({bool older = false}) {
+    if (older && !hasOlderAudit) return;
+    final cursor = _auditBefore;
+    if (!older) _auditBefore = null;
+    request('audit', {'limit': 150, if (older) 'before': cursor});
+  }
+
   LinkStatus status = LinkStatus.loading;
   String? statusDetail;
   DateTime? retryAt;
@@ -276,6 +289,7 @@ class AppState extends ChangeNotifier {
   int _pairEpoch = 0;
   bool _disposed = false;
   bool _ranNotificationSetup = false;
+  final _scrollGaps = <String, double>{};
   double _savedGap = 0;
   int? _savedOffset;
   String? _restoredSid;
@@ -308,6 +322,7 @@ class AppState extends ChangeNotifier {
       if (!desktop) {
         useBiometrics = await _prefs.getBool('biometric') ?? false;
         locked = useBiometrics;
+        await _secureWindow();
       }
       await _loadThemes();
       scrollback = (await _prefs.getInt('scrollback') ?? 10000).clamp(
@@ -432,7 +447,7 @@ class AppState extends ChangeNotifier {
     if (_disposed || sid == null || sid.isEmpty) return;
     if (sessions.containsKey(sid)) {
       select(sid);
-    } else {
+    } else if (!gotSessions) {
       _launchSid = sid;
     }
   }
@@ -541,20 +556,27 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<bool> _verifyBiometric() async {
+  Future<void> _secureWindow() async {
+    if (desktop) return;
     try {
-      // isDeviceSupported also accepts a PIN without biometric hardware.
-      if (!await _biometrics.canCheckBiometrics) {
-        _alert('This phone does not support fingerprint or face unlock.');
-        return false;
-      }
-      if ((await _biometrics.getAvailableBiometrics()).isEmpty) {
-        _alert('Set up fingerprint or face unlock in Android settings.');
+      await const MethodChannel('derminal/window')
+          .invokeMethod<void>('setSecure', useBiometrics);
+    } on MissingPluginException {
+      // Only Android provides window protection.
+    } on PlatformException {
+      _alert('Android could not change screenshot protection.');
+    }
+  }
+
+  Future<bool> _verifyDevice() async {
+    try {
+      if (!await _biometrics.isDeviceSupported()) {
+        _alert('Set up a screen lock in Android settings.');
         return false;
       }
       return await _biometrics.authenticate(
         localizedReason: 'Unlock DERMINAL',
-        biometricOnly: true,
+        biometricOnly: false,
       );
     } catch (_) {
       _alert('Android could not verify your identity. Try again.');
@@ -563,14 +585,15 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setBiometrics(bool value) async {
-    if (value && !await _verifyBiometric()) return;
+    if (value && !await _verifyDevice()) return;
     useBiometrics = value;
+    await _secureWindow();
     _changed();
     _save(() => _prefs.setBool('biometric', value));
   }
 
   Future<void> unlock() async {
-    if (await _verifyBiometric()) {
+    if (await _verifyDevice()) {
       locked = false;
       if (paired) _updateServiceLink();
       _changed();
@@ -728,6 +751,7 @@ class AppState extends ChangeNotifier {
     approvedDirs = const [];
     devices = const [];
     audit = const [];
+    _auditBefore = null;
     external = const [];
     resumable = const [];
     devicesLoaded = false;
@@ -847,11 +871,12 @@ class AppState extends ChangeNotifier {
           _saveMutes();
         }
         gotSessions = true;
-        final restore = _launchSid ?? selected ?? _restoredSid;
+        final launch = sessions.containsKey(_launchSid) ? _launchSid : null;
+        final restore = launch ?? selected ?? _restoredSid;
         if (restore != null && sessions.containsKey(restore)) {
           select(
             restore,
-            openOnMobile: _launchSid != null || mobileTerminal,
+            openOnMobile: launch != null || mobileTerminal,
             restoring: restore == _restoredSid,
           );
         } else if (desktop && selected == null && sessions.isNotEmpty) {
@@ -889,7 +914,7 @@ class AppState extends ChangeNotifier {
       case 'ack' || 'nack':
         final sid = _inputs.answered(text(frame['id']) ?? '');
         if (frame['t'] == 'ack' || sid == null) return;
-        rejected[sid] = text(frame['reason']) ?? 'The host gave no reason.';
+        rejected[sid] = hostReason(frame['reason']);
       case 'created':
         _requests.remove(frame['id'])?.cancel();
         final sid = text(frame['sid'])?.toLowerCase();
@@ -910,7 +935,8 @@ class AppState extends ChangeNotifier {
         final data = frame['json'];
         try {
           if (data is! Json) throw const FormatException();
-          final spec = ThemeSpec.decode(jsonEncode(data));
+          final spec = ThemeSpec.decode(jsonEncode(data))
+              .copyWith(fontSize: fontSize);
           if (spec.encode() != themeSpec.encode()) {
             _setTheme(spec, publish: false);
           }
@@ -947,8 +973,16 @@ class AppState extends ChangeNotifier {
         devicesLoaded = true;
         devices = objects(frame['items'] ?? frame['devices']);
       case 'audit':
+        final before = frame['before'];
+        if (before != null && (!hasOlderAudit || before != _auditBefore)) {
+          return;
+        }
+        final page = objects(frame['items'] ?? frame['entries']);
         auditLoaded = true;
-        audit = objects(frame['items'] ?? frame['entries']);
+        audit = before == null ? page : [...audit, ...page];
+        _auditBefore = frame['more'] == true && page.isNotEmpty
+            ? number(page.last['id'])
+            : null;
       case 'pair_offer':
         pairUri = text(frame['uri']);
         pairExpires = timestamp(frame['expiresAt']);
@@ -987,12 +1021,7 @@ class AppState extends ChangeNotifier {
         } else {
           _requests.remove(frame['id'])?.cancel();
         }
-        final reason = text(frame['reason']);
-        _alert(
-          reason == 'active'
-              ? 'The session is active. To stop it, choose "Close session" again.'
-              : reason ?? 'The host rejected that action.',
-        );
+        _alert(hostReason(frame['reason']));
         return;
       default:
         return;
@@ -1011,7 +1040,9 @@ class AppState extends ChangeNotifier {
   void _remove(String sid) {
     sessions.remove(sid);
     _idleAlerts.remove(sid);
-    tabs.remove(sid);
+    _scrollGaps.remove(sid);
+    final index = tabs.indexOf(sid);
+    if (index >= 0) tabs.removeAt(index);
     _replays.remove(sid)?.controller.dispose();
     final terminal = _terminals.remove(sid);
     if (terminal != null) _retire(terminal);
@@ -1027,9 +1058,13 @@ class AppState extends ChangeNotifier {
         selected = other;
         if (!tabs.contains(other)) tabs.add(other);
       } else {
-        selected = tabs.where(sessions.containsKey).firstOrNull;
+        final pivot = index < 0 ? 0 : index;
+        selected =
+            tabs.skip(pivot).where(sessions.containsKey).firstOrNull ??
+            tabs.take(pivot).where(sessions.containsKey).lastOrNull;
+        if (selected case final sid?) restoreScroll(sid);
       }
-      _savedGap = 0;
+      _savedGap = _scrollGaps[selected] ?? 0;
       _savedOffset = null;
       if (selected == null) mobileTerminal = false;
     }
@@ -1049,7 +1084,8 @@ class AppState extends ChangeNotifier {
   void select(String sid, {bool openOnMobile = true, bool restoring = false}) {
     if (!sessions.containsKey(sid)) return;
     if (selected != sid && !restoring) {
-      _savedGap = 0;
+      if (split != sid) restoreScroll(sid);
+      _savedGap = _scrollGaps[sid] ?? 0;
       _savedOffset = null;
     }
     if (selected != sid) focusedPane = null;
@@ -1061,6 +1097,7 @@ class AppState extends ChangeNotifier {
     if (restoring) {
       terminal.restoreOffset = _savedOffset;
       terminal.restoreGap = _savedGap;
+      _scrollGaps[sid] = _savedGap;
     }
     _syncSubscriptions();
     _persistView();
@@ -1084,6 +1121,7 @@ class AppState extends ChangeNotifier {
         (selected == null || sid == selected || !sessions.containsKey(sid))) {
       return;
     }
+    if (sid != null && split != sid) restoreScroll(sid);
     split = sid;
     splitVertical = vertical;
     _syncSubscriptions();
@@ -1425,6 +1463,13 @@ class AppState extends ChangeNotifier {
       } else {
         _themeSpec = ThemeSpec.decode(raw);
       }
+      // Before 1.3 the active theme was authoritative, not the older fontSize key.
+      final local = await _prefs.getDouble('terminalFontSize');
+      if (local != null && local.isFinite) {
+        _themeSpec = themeSpec.copyWith(fontSize: local.clamp(9.0, 28.0));
+      } else {
+        await _prefs.setDouble('terminalFontSize', fontSize);
+      }
     } catch (_) {
       _alert(
         'DERMINAL could not load your theme. Choose a preset in Settings.',
@@ -1455,17 +1500,17 @@ class AppState extends ChangeNotifier {
     _changed();
   }
 
-  void _setTheme(ThemeSpec spec, {bool publish = true, bool save = true}) {
-    _themeSpec = spec;
-    if (save) {
-      final raw = spec.encode();
-      _save(() => _prefs.setString('themeSpec', raw));
-      if (publish && syncTheme && canWrite) {
-        if (utf8.encode(raw).length <= ThemeSpec.maxBytes) {
-          request('theme_set', {'json': spec.toJson()});
-        } else {
-          _alert('Your theme exceeds the 64 KiB sync limit. We saved it here.');
-        }
+  void _setTheme(ThemeSpec spec, {bool publish = true}) {
+    _themeSpec = spec.copyWith(fontSize: fontSize);
+    final raw = themeSpec.encode();
+    _save(() => _prefs.setString('themeSpec', raw));
+    if (publish && syncTheme && canWrite) {
+      // Older clients require a valid size, but device zoom is never shared.
+      final shared = spec.copyWith(fontSize: ThemeSpec.dark.fontSize);
+      if (utf8.encode(shared.encode()).length <= ThemeSpec.maxBytes) {
+        request('theme_set', {'json': shared.toJson()});
+      } else {
+        _alert('Your theme exceeds the 64 KiB sync limit. We saved it here.');
       }
     }
     _changed();
@@ -1516,7 +1561,12 @@ class AppState extends ChangeNotifier {
 
   void setFont(double value, {bool save = true}) {
     if (!value.isFinite) return;
-    _setTheme(themeSpec.copyWith(fontSize: value.clamp(9.0, 28.0)), save: save);
+    final size = value.clamp(9.0, 28.0);
+    if (size != fontSize) {
+      _themeSpec = themeSpec.copyWith(fontSize: size);
+      _changed();
+    }
+    if (save) _save(() => _prefs.setDouble('terminalFontSize', size));
   }
 
   void setScrollback(int lines) {
@@ -1533,7 +1583,14 @@ class AppState extends ChangeNotifier {
     _save(() => _prefs.setInt('scrollback', scrollback));
   }
 
+  void restoreScroll(String sid) {
+    final terminal = _terminals[sid];
+    if (terminal != null) terminal.restoreGap ??= _scrollGaps[sid];
+  }
+
   void saveScroll(String sid, double bottomGap) {
+    if (!sessions.containsKey(sid)) return;
+    _scrollGaps[sid] = bottomGap;
     if (selected != sid) return;
     _savedGap = bottomGap;
     _persistView();

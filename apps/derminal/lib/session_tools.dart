@@ -35,43 +35,52 @@ Future<bool> confirmAction(
     ) ??
     false;
 
-Future<String?> _ask(
-  BuildContext context,
-  String label,
-  String starting, {
-  bool allowEmpty = false,
-}) async {
-  final editor = TextEditingController(text: starting);
-  try {
-    return await showDialog<String>(
-      context: context,
-      builder: (dialog) {
-        void submit() {
-          final value = editor.text.trim();
-          if (allowEmpty || value.isNotEmpty) Navigator.pop(dialog, value);
-        }
+class _SessionLabelDialog extends StatefulWidget {
+  const _SessionLabelDialog({required this.group, required this.starting});
+  final bool group;
+  final String starting;
 
-        return AlertDialog(
-          title: Text(label),
-          content: TextField(
-            controller: editor,
-            autofocus: true,
-            maxLength: 120,
-            onSubmitted: (_) => submit(),
-            decoration: InputDecoration(labelText: label),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialog),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(onPressed: submit, child: const Text('Save')),
-          ],
-        );
-      },
+  @override
+  State<_SessionLabelDialog> createState() => _SessionLabelDialogState();
+}
+
+class _SessionLabelDialogState extends State<_SessionLabelDialog> {
+  late final _editor = TextEditingController(text: widget.starting);
+  int get _limit => widget.group ? 128 : 256;
+
+  void _submit() {
+    final value = _editor.text.trim();
+    if ((widget.group || value.isNotEmpty) && value.length <= _limit) {
+      Navigator.pop(context, value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.group ? 'Project group' : 'Session name';
+    return AlertDialog(
+      title: Text(label),
+      content: TextField(
+        controller: _editor,
+        autofocus: true,
+        maxLength: _limit,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(labelText: label),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
+      ],
     );
-  } finally {
-    editor.dispose();
+  }
+
+  @override
+  void dispose() {
+    _editor.dispose();
+    super.dispose();
   }
 }
 
@@ -261,11 +270,12 @@ Future<void> editSession(
   required bool group,
 }) async {
   if (!app.canWrite) return;
-  final value = await _ask(
-    context,
-    group ? 'Project group' : 'Session name',
-    group ? session.group ?? '' : session.title,
-    allowEmpty: group,
+  final value = await showDialog<String>(
+    context: context,
+    builder: (_) => _SessionLabelDialog(
+      group: group,
+      starting: group ? session.group ?? '' : session.title,
+    ),
   );
   if (value != null && app.canWrite) {
     app.request(group ? 'set_group' : 'rename', {
@@ -278,12 +288,21 @@ Future<void> editSession(
 String _pathKey(String path) =>
     path.replaceAll('/', '\\').replaceFirst(RegExp(r'\\+$'), '').toLowerCase();
 
+bool canResumeSession(AppState app, Session session) =>
+    (session.kind != SessionKind.powershell ||
+        app.hostSupports('powershell_resume')) &&
+    canResume(app, session.claudeSessionId, session.cwd);
+
 bool canResume(AppState app, String? id, String? cwd) {
-  if (!app.canWrite || id == null || cwd == null) return false;
+  if (!app.canWrite || app.locked || id == null || cwd == null) return false;
   final conversation = id.toLowerCase();
   if (app.sessions.values.any(
         (s) =>
-            s.status.isLive && s.claudeSessionId?.toLowerCase() == conversation,
+            s.claudeSessionId?.toLowerCase() == conversation &&
+            s.status.isLive &&
+            !(s.kind == SessionKind.powershell &&
+                s.status == SessionStatus.running &&
+                s.activity == SessionActivity.powershell),
       ) ||
       app.external.any(
         (s) => text(s['sessionId'])?.toLowerCase() == conversation,
@@ -299,10 +318,14 @@ bool canResume(AppState app, String? id, String? cwd) {
   });
 }
 
-void resumeSession(AppState app, String? id, String? cwd) {
-  if (canResume(app, id, cwd)) {
-    app.requestSession('resume', {'claudeSessionId': id, 'cwd': cwd});
-  }
+void resumeSession(AppState app, Session session) {
+  final current = app.sessions[session.sid];
+  if (current == null || !canResumeSession(app, current)) return;
+  app.requestSession('resume', {
+    'claudeSessionId': current.claudeSessionId,
+    'cwd': current.cwd,
+    if (current.kind == SessionKind.powershell) 'mode': 'powershellClaude',
+  });
 }
 
 Future<void> _saveOutput(BuildContext context, AppState app, String sid) async {
@@ -389,8 +412,7 @@ class SessionActions extends StatelessWidget {
           value: _SessionAction.pin,
           child: Text(session.pinned ? 'Unpin' : 'Pin'),
         ),
-        if (!session.status.isLive &&
-            canResume(app, session.claudeSessionId, session.cwd))
+        if (canResumeSession(app, session))
           const PopupMenuItem(
             value: _SessionAction.resume,
             child: Text('Resume conversation'),
@@ -423,7 +445,7 @@ class SessionActions extends StatelessWidget {
         case _SessionAction.pin:
           app.request('pin', {'sid': current.sid, 'value': !current.pinned});
         case _SessionAction.resume:
-          resumeSession(app, current.claudeSessionId, current.cwd);
+          resumeSession(app, current);
         case _SessionAction.close:
           unawaited(closeSession(context, app, current));
       }
@@ -551,18 +573,20 @@ class FilterField extends StatelessWidget {
   );
 }
 
+enum SessionFilter { running, exited, disconnected }
+
 class SessionList extends StatelessWidget {
   const SessionList({
     super.key,
     required this.app,
     this.filter = '',
-    this.live,
+    this.lifecycle,
     this.activity,
     this.dense = false,
   });
   final AppState app;
   final String filter;
-  final bool? live;
+  final SessionFilter? lifecycle;
   final SessionActivity? activity;
   final bool dense;
 
@@ -571,9 +595,14 @@ class SessionList extends StatelessWidget {
     final groups = groupSessions(
       app.sessions.values.where((session) {
         if (activity != null && session.activity != activity) return false;
-        return live == null ||
-            (session.status != SessionStatus.disconnected &&
-                session.status.isLive == live);
+        final status = app.shownStatus(session);
+        return switch (lifecycle) {
+          null => true,
+          SessionFilter.running => status.isLive,
+          SessionFilter.exited =>
+            !status.isLive && status != SessionStatus.disconnected,
+          SessionFilter.disconnected => status == SessionStatus.disconnected,
+        };
       }),
       filter,
     );
@@ -583,7 +612,7 @@ class SessionList extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(18),
           child: Text(
-            filter.trim().isNotEmpty || live != null || activity != null
+            filter.trim().isNotEmpty || lifecycle != null || activity != null
                 ? 'No matching sessions'
                 : app.gotSessions
                 ? 'No sessions'
@@ -744,7 +773,8 @@ class SessionDetails extends StatelessWidget {
               ? 'This device'
               : controller == app.deviceId
               ? 'Another connection on this device'
-              : app.devices
+              : session.controllerName ??
+                    app.devices
                         .where(
                           (item) =>
                               (item['deviceId'] ?? item['id']) == controller,
@@ -790,7 +820,21 @@ class SessionDetails extends StatelessWidget {
               children: [
                 Text(label, style: TextStyle(color: c.muted, fontSize: 12)),
                 const SizedBox(height: 3),
-                SelectableText(value, style: const TextStyle(fontSize: 13)),
+                if (label == 'Runtime' &&
+                    session.status.isLive &&
+                    started != null)
+                  StreamBuilder<int>(
+                    stream: Stream.periodic(
+                      const Duration(seconds: 1),
+                      (tick) => tick,
+                    ),
+                    builder: (context, _) => SelectableText(
+                      _duration(DateTime.now().difference(started)),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  )
+                else
+                  SelectableText(value, style: const TextStyle(fontSize: 13)),
               ],
             ),
           ),
@@ -951,14 +995,10 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
                 ListTile(
                   title: Text(session.title),
                   subtitle: session.cwd == null ? null : Text(session.cwd!),
-                  trailing: canResume(app, session.claudeSessionId, session.cwd)
+                  trailing: canResumeSession(app, session)
                       ? TextButton(
                           onPressed: () {
-                            resumeSession(
-                              app,
-                              session.claudeSessionId,
-                              session.cwd,
-                            );
+                            resumeSession(app, session);
                             Navigator.pop(context);
                           },
                           child: const Text('Resume'),
@@ -1004,7 +1044,11 @@ class _DiscoveryPanelState extends State<DiscoveryPanel> {
         trailing: resume && canResume(app, id, cwd)
             ? TextButton(
                 onPressed: () {
-                  resumeSession(app, id, cwd);
+                  if (!canResume(app, id, cwd)) return;
+                  app.requestSession('resume', {
+                    'claudeSessionId': id,
+                    'cwd': cwd,
+                  });
                   Navigator.pop(context);
                 },
                 child: const Text('Resume'),
@@ -1061,7 +1105,7 @@ Future<void> showSettings(BuildContext context, AppState app) {
   if (app.desktop) {
     app.request('settings_get');
     app.request('devices');
-    app.request('audit', {'limit': 150});
+    app.loadAudit();
   }
   return showDialog<void>(
     context: context,
@@ -1211,8 +1255,8 @@ class _Settings extends StatelessWidget {
             ),
         ] else ...[
           SwitchListTile(
-            title: const Text('Biometric lock'),
-            subtitle: const Text('Lock DERMINAL when you leave the app.'),
+            title: const Text('App lock'),
+            subtitle: const Text('Use screen lock. Block screenshots.'),
             value: app.useBiometrics,
             onChanged: app.setBiometrics,
           ),
@@ -1467,7 +1511,7 @@ class _AuditLogState extends State<_AuditLog> {
           trailing: ToolButton(
             'Refresh audit log',
             Icons.refresh,
-            app.online ? () => app.request('audit', {'limit': 150}) : null,
+            app.online ? app.loadAudit : null,
             dense: true,
           ),
         ),
@@ -1521,6 +1565,11 @@ class _AuditLogState extends State<_AuditLog> {
             dense: true,
             title: Text(_eventLabel(record)),
             subtitle: Text(_details(record)),
+          ),
+        if (app.online && app.hasOlderAudit)
+          TextButton(
+            onPressed: () => app.loadAudit(older: true),
+            child: const Text('Load older events'),
           ),
       ],
     );
@@ -1629,8 +1678,12 @@ class _PairingState extends State<_Pairing> {
                 title: Text(
                   text(entry.value['deviceName']) ?? 'Unnamed device',
                 ),
-                subtitle: const Text(
-                  'This device has requested access to the host.',
+                subtitle: Text(
+                  [
+                    'This device has requested access to the host.',
+                    if (text(entry.value['ip']) case final ip?)
+                      'IP address: $ip',
+                  ].join('\n'),
                 ),
               ),
               CheckboxListTile(

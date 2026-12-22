@@ -34,6 +34,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   bool _maximized = false;
   String? _searchSid;
   final _filter = TextEditingController();
+  final _paneKeys = <String, GlobalKey>{};
+  final _tabKeys = <String, GlobalKey>{};
+  final _strip = ScrollController();
+  (String?, int, bool, bool, double)? _tabTarget;
+  bool? _stopEnabled;
   AppState get app => widget.app;
 
   @override
@@ -41,6 +46,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     super.initState();
     FocusManager.instance.addListener(_trackPane);
     _attachWindow();
+    app.addListener(_updateStopItem);
+    _updateStopItem();
   }
 
   @override
@@ -52,6 +59,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   @override
   void didUpdateWidget(covariant DesktopWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.app != app) {
+      oldWidget.app.removeListener(_updateStopItem);
+      app.addListener(_updateStopItem);
+      _updateStopItem();
+    }
+    _paneKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
+    _tabKeys.removeWhere((sid, _) => !app.sessions.containsKey(sid));
     if (_full && app.current == null) {
       _full = false;
       _window?.isFullScreen = false;
@@ -151,6 +165,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     });
     icon.setVisible(true);
     _trayIcon = icon;
+  }
+
+  void _updateStopItem() {
+    final enabled = app.online && !app.stopping;
+    if (enabled == _stopEnabled) return;
+    _stopEnabled = enabled;
+    _stopItem?.isEnabled = enabled;
   }
 
   void _show() {
@@ -520,7 +541,43 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     ),
   );
 
+  // The strip builds variable-width tabs lazily. Seek towards a distant tab
+  // until it is laid out, then reveal the actual bounds without animation.
+  void _revealTab(Duration _) {
+    if (!mounted || !_strip.hasClients || app.selected == null) return;
+    final tab = _tabKeys[app.selected]?.currentContext;
+    if (tab != null) {
+      Scrollable.ensureVisible(tab, alignment: .5);
+      return;
+    }
+    final index = app.tabs.indexOf(app.selected!);
+    final first = app.tabs.indexWhere(
+      (sid) => _tabKeys[sid]?.currentContext != null,
+    );
+    if (index < 0 || first < 0) return;
+    final position = _strip.position;
+    final step = position.viewportDimension * (index < first ? -1 : 1);
+    final next = (position.pixels + step).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (next == position.pixels) return;
+    _strip.jumpTo(next);
+    WidgetsBinding.instance.addPostFrameCallback(_revealTab);
+  }
+
   Widget _tabs(BuildContext context) {
+    final target = (
+      app.selected,
+      app.tabs.indexOf(app.selected ?? ''),
+      _sidebar,
+      _details,
+      MediaQuery.sizeOf(context).width,
+    );
+    if (_tabTarget != target) {
+      _tabTarget = target;
+      WidgetsBinding.instance.addPostFrameCallback(_revealTab);
+    }
     final c = DerminalColors.of(context);
     final style = c.layout.headerStyle;
     final pills = style == HeaderStyle.pills;
@@ -532,6 +589,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
           children: [
             Expanded(
               child: ReorderableListView.builder(
+                scrollController: _strip,
                 scrollDirection: Axis.horizontal,
                 buildDefaultDragHandles: false,
                 itemCount: app.tabs.length,
@@ -544,7 +602,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   }
                   final active = app.selected == sid;
                   return Padding(
-                    key: ValueKey(sid),
+                    key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
                     padding: pills ? const EdgeInsets.all(3) : EdgeInsets.zero,
                     child: Material(
                       color: !active || style == HeaderStyle.underline
@@ -656,7 +714,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                     setState(() => _details = !_details);
                   }
                 },
-                selected: _details,
+                selected: _details && MediaQuery.sizeOf(context).width >= 1040,
                 dense: true,
               ),
               ToolButton(
@@ -682,8 +740,10 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   Widget _pane(Session session, {bool secondary = false}) {
     final handle = app.terminalFor(session.sid);
     if (handle == null) return const SizedBox.shrink();
+    final key = _paneKeys.putIfAbsent(session.sid, GlobalKey.new);
+    if (key.currentState == null) app.restoreScroll(session.sid);
     return TerminalPane(
-      key: ValueKey(session.sid),
+      key: key,
       app: app,
       session: session,
       handle: handle,
@@ -873,9 +933,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
 
   @override
   Widget build(BuildContext context) {
-    if (_stopItem case final tray.MenuItem stop) {
-      stop.isEnabled = app.online && !app.stopping;
-    }
+    if (_full) _tabTarget = null;
     final pane = _stage(context);
     final sidebarRight =
         DerminalTheme.of(context).layout.sidebarSide == SidebarSide.right;
@@ -969,10 +1027,14 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   @override
   void dispose() {
     if (_listener case final wm.ListenerId id) _window?.removeListener(id);
+    app.removeListener(_updateStopItem);
     _trayIcon?.dispose();
     _trayMenu?.dispose();
     _trayImage?.dispose();
     FocusManager.instance.removeListener(_trackPane);
+    _strip.dispose();
+    _paneKeys.clear();
+    _tabKeys.clear();
     _filter.dispose();
     super.dispose();
   }
@@ -987,6 +1049,8 @@ class _CommandPalette extends StatefulWidget {
 
 class _CommandPaletteState extends State<_CommandPalette> {
   String query = '';
+  int _selected = 0;
+  final _active = GlobalKey();
   @override
   Widget build(BuildContext context) {
     final commands = widget.commands
@@ -995,6 +1059,21 @@ class _CommandPaletteState extends State<_CommandPalette> {
               command.$1.toLowerCase().contains(query.trim().toLowerCase()),
         )
         .toList();
+    void revealSelected(Duration _) {
+      final row = _active.currentContext;
+      if (row != null) Scrollable.ensureVisible(row, alignment: .5);
+    }
+
+    void move(int delta) {
+      if (commands.isEmpty) return;
+      setState(() => _selected = (_selected + delta) % commands.length);
+      WidgetsBinding.instance.addPostFrameCallback(revealSelected);
+    }
+
+    void submit() {
+      if (commands.isNotEmpty) Navigator.pop(context, commands[_selected].$4);
+    }
+
     return Dialog(
       alignment: const Alignment(0, -.66),
       child: SizedBox(
@@ -1004,17 +1083,30 @@ class _CommandPaletteState extends State<_CommandPalette> {
           children: [
             Padding(
               padding: const EdgeInsets.all(10),
-              child: TextField(
-                autofocus: true,
-                onChanged: (value) => setState(() => query = value),
-                onSubmitted: (_) {
-                  if (commands.isNotEmpty) {
-                    Navigator.pop(context, commands.first.$4);
-                  }
+              child: CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.arrowUp): () =>
+                      move(-1),
+                  const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
+                      move(1),
+                  const SingleActivator(LogicalKeyboardKey.enter): submit,
+                  const SingleActivator(LogicalKeyboardKey.escape): () =>
+                      Navigator.pop(context),
                 },
-                decoration: const InputDecoration(
-                  hintText: 'Type a command',
-                  prefixIcon: Icon(Icons.search),
+                child: TextField(
+                  autofocus: true,
+                  onChanged: (value) => setState(() {
+                    query = value;
+                    _selected = 0;
+                    WidgetsBinding.instance.addPostFrameCallback(
+                      revealSelected,
+                    );
+                  }),
+                  onSubmitted: (_) => submit(),
+                  decoration: const InputDecoration(
+                    hintText: 'Type a command',
+                    prefixIcon: Icon(Icons.search),
+                  ),
                 ),
               ),
             ),
@@ -1022,18 +1114,24 @@ class _CommandPaletteState extends State<_CommandPalette> {
             Expanded(
               child: commands.isEmpty
                   ? const Center(child: Text('No matching commands'))
-                  : ListView.builder(
-                      itemCount: commands.length,
-                      itemBuilder: (_, index) {
-                        final (label, shortcut, icon, action) = commands[index];
-                        return ListTile(
-                          dense: true,
-                          leading: Icon(icon, size: 17),
-                          title: Text(label),
-                          trailing: shortcut == null ? null : Text(shortcut),
-                          onTap: () => Navigator.pop(context, action),
-                        );
-                      },
+                  : SingleChildScrollView(
+                      child: Column(
+                        children: [
+                          for (final (index, (label, shortcut, icon, action))
+                              in commands.indexed)
+                            ListTile(
+                              key: index == _selected ? _active : null,
+                              selected: index == _selected,
+                              dense: true,
+                              leading: Icon(icon, size: 17),
+                              title: Text(label),
+                              trailing: shortcut == null
+                                  ? null
+                                  : Text(shortcut),
+                              onTap: () => Navigator.pop(context, action),
+                            ),
+                        ],
+                      ),
                     ),
             ),
           ],
