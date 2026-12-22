@@ -178,13 +178,18 @@ void main() {
       clipboard.text = 'command';
       await tester.tap(find.byTooltip('Paste'));
       await tester.pump();
+      // Windows delivers printable keys through the focused text client.
       await tester.sendKeyEvent(LogicalKeyboardKey.keyX, character: 'x');
+      tester.testTextInput.enterText('x');
+      await tester.pump();
       await _dragWord(tester);
       await tester.tap(search);
       await tester.pump();
       await tester.tap(find.byTooltip('Copy selection'));
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.keyY, character: 'y');
+      tester.testTextInput.enterText('y');
+      await tester.pump();
       expect(clipboard.copies, ['alpha']);
       expect(app.inputData, ['command', 'x', 'y']);
     },

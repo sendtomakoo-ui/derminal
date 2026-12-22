@@ -653,11 +653,12 @@ public sealed partial class WssIntegrationTests
             }
         }
 
+        public Uri LocalUri => new UriBuilder(_local.Urls.Single()) { Scheme = "ws", Path = "/v1" }.Uri;
+
         public async Task<TestPeer> DesktopAsync()
         {
             var desktop = TestPeer.Create(Cancellation);
-            var localUri = new UriBuilder(_local.Urls.Single()) { Scheme = "ws", Path = "/v1" }.Uri;
-            await desktop.ConnectAsync(localUri);
+            await desktop.ConnectAsync(LocalUri);
             await desktop.SendAsync(new { t = "local_auth", token = Encoding.ASCII.GetString(_token) });
             desktop.Auth = await desktop.ExpectAsync("auth_ok");
             Assert.Equal("local", desktop.Auth.Text("deviceId"));

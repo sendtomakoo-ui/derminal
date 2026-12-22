@@ -44,7 +44,9 @@ Name: "{autoprograms}\DERMINAL"; Filename: "{app}\derminal.exe"
 Name: "{autodesktop}\DERMINAL"; Filename: "{app}\derminal.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DERMINAL Host"; ValueData: """{app}\host\derminal-host.exe"""; Flags: uninsdeletevalue; Tasks: starthost
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DERMINAL Host"; ValueData: """{app}\host\derminal-host.exe"""; Tasks: starthost
+; The app can enable startup later, even if the installer task was skipped.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "DERMINAL Host"; Flags: uninsdeletevalue dontcreatekey
 
 [UninstallRun]
 Filename: "{app}\host\derminal-host.exe"; Parameters: "--shutdown"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "ShutdownDerminalHost"
@@ -53,6 +55,16 @@ Filename: "{app}\host\derminal-host.exe"; Parameters: "--shutdown"; Flags: runhi
 ConfirmUninstall=Remove %1?%n%nUninstalling does not delete your DERMINAL data, including device pairings and metadata.
 
 [Code]
+function InitializeUninstall: Boolean;
+begin
+  Result := True;
+  if UninstallSilent then Exit;
+  if CheckForMutexes('Local\DERMINAL-Host') then
+    Result := MsgBox('The DERMINAL host is running. Uninstalling will end all live Claude sessions.' + #13#10#13#10 +
+      'Continue uninstalling DERMINAL?',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then

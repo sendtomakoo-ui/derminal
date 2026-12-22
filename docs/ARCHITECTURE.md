@@ -71,7 +71,9 @@ Tailscale handles connectivity across Wi-Fi and cellular networks without port f
 
 The desktop requests a single-use, 128-bit base32 code valid for five minutes. The QR code contains the endpoint, host name, TLS fingerprint and pairing code. The first attempt consumes the code even if the desktop user denies the request.
 
-The phone generates a 32-byte secret. After local approval the host stores it under DPAPI and the phone saves its pairing in secure storage. On subsequent connections the host sends a fresh nonce and the phone authenticates with HMAC-SHA256. The host compares authentication codes in constant time. Five failures from one IP address in 60 seconds block that address for five minutes.
+The phone generates a 32-byte secret. The approval prompt receives the source IP observed by the host alongside the device’s self-reported name and platform. After local approval the host stores the secret under DPAPI and the phone saves its pairing in secure storage. On subsequent connections the host sends a fresh nonce and the phone authenticates with HMAC-SHA256. The host compares authentication codes in constant time.
+
+Both listeners reject WebSocket upgrades carrying an `Origin` header with HTTP 403. The remote listener allows eight unauthenticated sockets per IP. Five wrong credentials from one remote IP in 60 seconds block that address for five minutes. Timeouts and disconnects do not count. Both limits return HTTP 429 and neither applies to the local listener.
 
 ### Access and audit
 
@@ -79,7 +81,7 @@ The phone generates a 32-byte secret. After local approval the host stores it un
 - With `control_denied`, the client correlates a refused takeover by both session ID and request UUID. Unrelated alerts leave pending keystrokes intact. The client sends them only after the same connection gains control, discards them on loss of the target, access or connection, and keeps a five-second timeout for older hosts.
 - Read-only devices cannot take control. Revoking a device deletes its secret and closes its open connections.
 - A remote create or resume needs a working directory in or under an approved folder. A resume must match the saved working directory. The approved list is not a filesystem sandbox.
-- The SQLite audit log records pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
+- The SQLite audit log keeps the newest 10,000 events: pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
 
 ## Wire protocol v1
 
@@ -89,7 +91,7 @@ Every authenticated connection subscribes to session metadata until disconnect. 
 
 The desktop restores tab order, active tab, split pane, orientation and divider position from local preferences only after the final snapshot page. Missing sessions are skipped.
 
-Terminal output subscriptions are separate and end on removal. Each connection has a 2 MiB send budget. A client that falls behind can receive a `reset` followed by replay from the oldest retained offset. A positive `reset.from` marks the pane’s history as trimmed until replay restarts at zero. Each `input` message is limited to 64 KiB of UTF-8 data. The client replaces unpaired UTF-16 surrogates with U+FFFD before sending JSON.
+Terminal output subscriptions are separate and end on removal. When a connection exceeds its 2 MiB send budget, the host resets the largest live backlogs first until the rest fit. After the ring wraps, a `reset` starts replay a quarter of the way into the retained bytes to leave room for incoming output. The host skips up to three UTF-8 continuation bytes and reports the resulting offset in `reset.from`. A positive `reset.from` marks the pane’s history as trimmed until replay restarts at zero. Each `input` message is limited to 64 KiB of UTF-8 data. Queued input refused after process exit returns `not_running`; a lost lease returns `not_controller`. The client replaces unpaired UTF-16 surrogates with U+FFFD before sending JSON.
 
 The client retries transient failures with jittered exponential backoff capped at 30 seconds. After 60 seconds of stable connection the next retry starts at the initial delay. On reconnect the client resubscribes from its last offset. Input without an acknowledgment is unconfirmed and never automatically resent.
 
