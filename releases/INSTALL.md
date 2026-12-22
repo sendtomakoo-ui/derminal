@@ -4,7 +4,9 @@ Use a trusted local build. Get `SHA256SUMS.txt` from a trusted source. Compare e
 
 ## Update to 1.3.0
 
-Check the [1.3.0+8 build status](../docs/STATUS.md#verification) first. Older packages use the same filenames. Update both the Windows host and the clients to use all the new features.
+Check the [1.3.0+8 build status](../docs/STATUS.md#verification) first. Older packages use the same filenames.
+
+**Update Windows and the phone before changing a synced theme.** Version 1.2.3 can overwrite a device's terminal text size when it receives a theme. With both apps on 1.3.0, each device keeps its own size.
 
 **Save your work first.** Stopping the host ends every live DERMINAL terminal and disconnects all devices. If anyone still needs a session, postpone the upgrade.
 
@@ -35,7 +37,7 @@ Both packages use the same host data for each Windows user. Before you remove ei
 
 1. Verify `DERMINAL-Android.apk` against the [expected signing certificate](../docs/STATUS.md#android-signing-continuity). For an update, install over the existing app. If Android reports a signer conflict, stop and get an APK with the correct signature. Do not uninstall the app to bypass the warning.
 2. Open the APK on the phone. If needed, allow "Install unknown apps" for the browser or file manager you used. Turn that permission off after installation.
-3. Open DERMINAL. For your first connection, follow the [remote access instructions](REMOTE-ACCESS.md) to pair with the Windows host. The approval prompt shows the phone's IP address as seen by the host.
+3. Open DERMINAL. For your first connection, follow the [remote access instructions](REMOTE-ACCESS.md) to pair with the Windows host. The approval prompt shows the phone's IP address as seen by the host. Even a read-only phone can see saved conversation names outside the approved folders.
 
 In Settings, turn on "App lock" to lock DERMINAL when you leave the app. Use your Android screen lock or biometrics to unlock it. Set up a screen lock in Android first. While the setting is on, DERMINAL asks Android to block screenshots, even when the app is unlocked. Locking the app does not disconnect it.
 
@@ -63,7 +65,8 @@ Choose "Rename" in the session's menu, type a name and pick where it applies.
 
 ## Settings
 
-- Each device keeps its own terminal text size, even with "Sync theme across devices" on. When you leave the theme or terminal keyboard editor, DERMINAL asks before discarding unsaved edits.
+- Open "Appearance" to set "Motion" to "Follow system", "Full" or "Reduced". This setting stays on the device. "Reduced" skips slides and zooms but keeps some fades.
+- With both apps on 1.3.0, "Sync theme across devices" leaves terminal text size alone. When you leave the theme or terminal keyboard editor, DERMINAL asks before discarding unsaved edits.
 - On Windows, open the audit log in Settings and choose "Load older events" to see earlier entries. The host keeps up to 10,000 events.
 
 <a id="copy-and-paste-in-a-terminal"></a>
@@ -82,4 +85,8 @@ Long-press text to choose Copy, Paste or Select all. You can also tap Paste in t
 
 ### Paste limits
 
-Read-only devices can copy. If you paste without control, DERMINAL shows a message instead of sending text. Paste does not add Enter. Line breaks in the text can submit commands. To add Enter, open "Compose text" and choose "Send with Enter". If the UTF-8 text and terminal framing exceed 64 KiB, send smaller selections.
+Read-only devices can copy. If you paste without control, DERMINAL shows a message instead of sending text. Paste does not add Enter. Line breaks in the text can submit commands. To add Enter, open "Compose text" and choose "Send with Enter".
+
+One input can contain up to 64 KiB of UTF-8 text, including any paste markers and Enter. Send larger selections in smaller pieces.
+
+On Android, reopen "Compose text" in the same session to recover the latest rejected or unconfirmed draft. **Check the terminal before sending an unconfirmed draft again.** The host may have received it before the connection dropped. DERMINAL does not resend it automatically.
