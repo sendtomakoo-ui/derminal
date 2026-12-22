@@ -49,7 +49,7 @@ void main() {
         await tester.pump();
       }
       final position = tester.getTopLeft(bar);
-      search.value = false;
+      await tester.tap(find.byTooltip('Close search'));
       await tester.pump();
       await tester.pump(Motion.fade ~/ 2);
       expect(above<Opacity>(tester, field).opacity, inExclusiveRange(0, 1));
@@ -184,11 +184,12 @@ void main() {
     expect(tester.getCenter(bar).dy, greaterThan(rect.center.dy));
     expect(tester.getRect(view), rect);
 
-    await tester.tap(find.byTooltip('Next match'));
+    final y = tester.getCenter(bar).dy;
+    await tester.tap(bar);
     await tester.pump();
-    expect(tester.getCenter(bar).dy, lessThan(rect.center.dy));
-    search.value = false;
-    await tester.pump();
+    await tester.pump(Motion.fade ~/ 2);
+    expect(above<Opacity>(tester, bar).opacity, inExclusiveRange(0, 1));
+    expect(tester.getCenter(bar).dy, inInclusiveRange(y, y + Motion.offset));
     await tester.pump(Motion.fade);
     await tester.pumpAndSettle();
     expect(bar, findsNothing);
