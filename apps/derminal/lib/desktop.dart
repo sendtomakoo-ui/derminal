@@ -240,7 +240,8 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   }
 
   void _trackPane() {
-    app.focusedPane = _focusedSession?.sid;
+    final sid = _focusedSession?.sid;
+    if (app.focusedPane != sid) setState(() => app.focusedPane = sid);
   }
 
   Session? get _focusedSession {
@@ -498,6 +499,33 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     );
   }
 
+  Widget _marked(String name, Session session, bool selected, Widget child) {
+    final c = DerminalTheme.of(context);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        if (selected)
+          Positioned(
+            top: name == 'tab' ? null : 0,
+            bottom: name == 'pane' ? null : 0,
+            left: 0,
+            right: name == 'row' ? null : 0,
+            height: name == 'row' ? null : 2,
+            width: name == 'row' ? 2 : null,
+            child: IgnorePointer(
+              child: ColoredBox(
+                key: ValueKey('$name-signal'),
+                color: app.shownStatus(session) == SessionStatus.approval
+                    ? c.caution
+                    : c.signal,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _sidebarPanel(BuildContext context) => ColoredBox(
     color: DerminalColors.of(context).deck,
     child: SizedBox(
@@ -541,7 +569,13 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             ),
           ),
           Expanded(
-            child: SessionList(app: app, filter: _filter.text, dense: true),
+            child: SessionList(
+              app: app,
+              filter: _filter.text,
+              dense: true,
+              wrapRow: (session, child) =>
+                  _marked('row', session, session.sid == app.selected, child),
+            ),
           ),
         ],
       ),
@@ -611,80 +645,82 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                   return Padding(
                     key: _tabKeys.putIfAbsent(sid, GlobalKey.new),
                     padding: pills ? const EdgeInsets.all(3) : EdgeInsets.zero,
-                    child: Material(
-                      color: !active || style == HeaderStyle.underline
-                          ? c.deck
-                          : pills
-                          ? c.signal.withValues(alpha: .12)
-                          : c.ink,
-                      shape: pills
-                          ? RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(c.radius),
-                              side: active
-                                  ? BorderSide(color: c.signal)
-                                  : BorderSide.none,
-                            )
-                          : Border(
-                              right: style == HeaderStyle.tabs
-                                  ? BorderSide(color: c.rule)
-                                  : BorderSide.none,
-                              bottom: BorderSide(
-                                color: active ? c.signal : c.rule,
-                                width: active ? 2 : 1,
+                    child: _marked(
+                      'tab',
+                      session,
+                      active,
+                      Material(
+                        color: !active || style == HeaderStyle.underline
+                            ? c.deck
+                            : pills
+                            ? c.signal.withValues(alpha: .12)
+                            : c.ink,
+                        shape: pills
+                            ? RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(c.radius),
+                                side: active
+                                    ? BorderSide(color: c.signal)
+                                    : BorderSide.none,
+                              )
+                            : Border(
+                                right: style == HeaderStyle.tabs
+                                    ? BorderSide(color: c.rule)
+                                    : BorderSide.none,
+                                bottom: BorderSide(color: c.rule),
                               ),
-                            ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ReorderableDragStartListener(
-                            index: index,
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.grab,
-                              child: Padding(
-                                padding: const EdgeInsets.all(6),
-                                child: Icon(
-                                  Icons.drag_indicator,
-                                  size: 14,
-                                  color: c.muted,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ReorderableDragStartListener(
+                              index: index,
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.grab,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.drag_indicator,
+                                    size: 14,
+                                    color: c.muted,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 135),
-                            child: InkWell(
-                              onTap: () => app.select(sid),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    session.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      height: 1.25,
-                                      fontWeight: active
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 135),
+                              child: InkWell(
+                                onTap: () => app.select(sid),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      session.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        height: 1.25,
+                                        fontWeight: active
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                      ),
                                     ),
-                                  ),
-                                  SessionBadge(app: app, session: session),
-                                ],
+                                    SessionBadge(app: app, session: session),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 3),
-                          ToolButton(
-                            'Close ${session.title}',
-                            Icons.close,
-                            app.canWrite
-                                ? () => closeSession(context, app, session)
-                                : null,
-                            dense: true,
-                          ),
-                        ],
+                            const SizedBox(width: 3),
+                            ToolButton(
+                              'Close ${session.title}',
+                              Icons.close,
+                              app.canWrite
+                                  ? () => closeSession(context, app, session)
+                                  : null,
+                              dense: true,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   );
@@ -749,7 +785,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
     if (handle == null) return const SizedBox.shrink();
     final key = _paneKeys.putIfAbsent(session.sid, GlobalKey.new);
     if (key.currentState == null) app.restoreScroll(session.sid);
-    return TerminalPane(
+    final pane = TerminalPane(
       key: key,
       app: app,
       session: session,
@@ -774,6 +810,24 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
             dense: true,
           ),
       ],
+    );
+    final c = DerminalTheme.of(context);
+    final focused = !_full && app.split != null && app.focusedPane == app.split;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(c.radius),
+      child: _marked(
+        'pane',
+        session,
+        secondary == focused,
+        DecoratedBox(
+          position: DecorationPosition.foreground,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(c.radius),
+            border: Border.all(color: c.rule),
+          ),
+          child: ColoredBox(color: c.ink, child: pane),
+        ),
+      ),
     );
   }
 
@@ -991,9 +1045,17 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
   @override
   Widget build(BuildContext context) {
     if (_full) _tabTarget = null;
-    final pane = _stage(context);
-    final sidebarRight =
-        DerminalTheme.of(context).layout.sidebarSide == SidebarSide.right;
+    final c = DerminalTheme.of(context);
+    final flush =
+        c.spec.name == 'Compact Pro' || c.spec.name == 'High Contrast';
+    final pane = ColoredBox(
+      color: c.deck,
+      child: Padding(
+        padding: EdgeInsets.all(flush || _full ? 0 : 6),
+        child: _stage(context),
+      ),
+    );
+    final sidebarRight = c.layout.sidebarSide == SidebarSide.right;
     final details = MediaQuery.sizeOf(context).width >= 1040
         ? app.current
         : null;
@@ -1019,7 +1081,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace> {
                       instant: instant || details == null,
                       onSettled: _revealTab,
                       panel: Material(
-                        color: DerminalTheme.of(context).ink,
+                        color: c.deck,
                         child: Row(
                           children: [
                             const VerticalDivider(width: 1),

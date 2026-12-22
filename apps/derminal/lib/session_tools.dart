@@ -583,7 +583,9 @@ class SessionList extends StatelessWidget {
     this.lifecycle,
     this.activity,
     this.dense = false,
+    this.wrapRow,
   });
+  final Widget Function(Session, Widget)? wrapRow;
   final AppState app;
   final String filter;
   final SessionFilter? lifecycle;
@@ -631,7 +633,8 @@ class SessionList extends StatelessWidget {
       itemBuilder: (_, index) {
         final row = rows[index];
         if (row is Session) {
-          return _SessionRow(app: app, session: row, dense: dense);
+          final child = _SessionRow(app: app, session: row, dense: dense);
+          return wrapRow?.call(row, child) ?? child;
         }
         return Padding(
           padding: EdgeInsets.fromLTRB(
