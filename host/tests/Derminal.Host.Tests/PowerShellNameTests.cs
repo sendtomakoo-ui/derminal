@@ -82,7 +82,37 @@ public sealed class PowerShellNameTests : IAsyncLifetime, IDisposable
         Transcript(_id, """{"type":"ai-title","aiTitle":"Other"}""");
         Start(_id, "resume");
         Assert.DoesNotContain(_id, _store.Names().Keys);
-        Assert.Equal("Other", Resume());
+        Assert.Equal("Mine", Assert.Single(_sessions.List()).Title);
+        _sessions.Hook(_sid, "SessionEnd", JsonSerializer.SerializeToElement(new { session_id = _id }));
+        Assert.Equal("Other", Assert.Single(_sessions.Discover().Resumable).Title);
+    }
+
+    [Fact]
+    public void SharedNameStaysSharedAfterClear()
+    {
+        var first = Guid.NewGuid();
+        Transcript(first, "");
+        Start(first, "startup");
+        Assert.Null(_sessions.Rename(_client, _sid, "X", "claude"));
+        Start(_id, "clear");
+        Transcript(_id, """{"type":"custom-title","customTitle":"Y"}""");
+        _sessions.Hook(_sid, "SessionEnd", JsonSerializer.SerializeToElement(new { session_id = _id }));
+        Assert.Equal("Y", _sessions.Discover().Resumable.Single(item => item.ClaudeSessionId == _id).Title);
+        Assert.Equal("Y", Resume());
+        Assert.Equal(("X", false), _store.Names()[_id]);
+    }
+
+    [Fact]
+    public void AutomaticCardUsesSuggestionButKeepsItsTitleWhenNoneExists()
+    {
+        string initial = Assert.Single(_sessions.List()).Title;
+        Start(Guid.NewGuid(), "startup");
+        Start(Guid.NewGuid(), "resume");
+        Assert.Equal(initial, Assert.Single(_sessions.List()).Title);
+        Transcript(_id, """{"type":"ai-title","aiTitle":"Other"}""");
+        Start(_id, "resume");
+        Assert.Equal("Other", Assert.Single(_sessions.List()).Title);
+        Assert.Empty(_store.Names());
     }
 
     [Fact]
