@@ -206,13 +206,13 @@ internal sealed class SessionManager
             var now = DateTimeOffset.UtcNow;
             string fallbackTitle = Path.GetFileName(directory);
             string kind = powerShell ? "powershell" : resume is null ? "managed" : "resumed";
-            bool chosenTitle = title is not null;
+            bool? titleLocal = title is not null ? true : null;
             if (title is null && resume is Guid saved)
             {
                 var stored = _store.Names().GetValueOrDefault(saved);
                 var found = stored.Local ? null : _discovery.Find(saved);
                 title = ChosenName(stored, found) ?? (previous?.HasAutomaticTitle() == false ? previous.Title : null) ?? found?.Title;
-                chosenTitle = stored.Local;
+                titleLocal = stored.Title is not null ? stored.Local : null;
             }
 
             var item = new SessionItem(sid, claudeId, title ?? (fallbackTitle.Length > 0 ? fallbackTitle : directory),
@@ -223,7 +223,7 @@ internal sealed class SessionManager
                 ControllerName = ControllerName(client),
                 ActiveClaudeId = resume ?? claudeId,
                 Resuming = powerShell && resume is not null,
-                ChosenTitle = chosenTitle,
+                TitleLocal = titleLocal,
             };
             terminal.Control.TryTake(client.ConnectionId, readOnly: false);
 
@@ -324,14 +324,18 @@ internal sealed class SessionManager
                     terminal.Resuming = false;
                     var stored = _store.Names().GetValueOrDefault(claudeId);
                     string? chosen = ChosenName(stored, found);
-                    if (terminal.ChosenTitle && source is "startup" or "clear" && chosen is null)
+                    if (chosen is not null)
                     {
-                        _store.SaveName(claudeId, item.Title, local: true);
+                        terminal.TitleLocal = stored.Local;
+                        item = item with { Title = chosen };
                     }
-                    else if (source == "resume" || chosen is not null)
+                    else if (terminal.TitleLocal is bool local && source is "startup" or "clear")
                     {
-                        terminal.ChosenTitle = stored.Local;
-                        item = item with { Title = chosen ?? found?.Title ?? Path.GetFileName(item.Cwd) };
+                        _store.SaveName(claudeId, item.Title, local);
+                    }
+                    else if (source == "resume" && terminal.TitleLocal is null && found?.Title is string suggestion)
+                    {
+                        item = item with { Title = suggestion };
                     }
                 }
 
@@ -875,7 +879,7 @@ internal sealed class SessionManager
         if (_terminals.TryGetValue(item.Sid, out var terminal))
         {
             terminal.TemporaryTitle = null;
-            terminal.ChosenTitle = true;
+            terminal.TitleLocal = local;
         }
 
         if (item.ClaudeSessionId is Guid conversation)
@@ -933,7 +937,7 @@ internal sealed class SessionManager
         public ControlLease Control { get; } = new();
         public string? ControllerName { get; set; }
         public string? TemporaryTitle { get; set; }
-        public bool ChosenTitle { get; set; }
+        public bool? TitleLocal { get; set; } // null: automatic, true: DERMINAL only, false: shared
         public byte[] HookToken { get; } = hooks ? HostAuth.NewToken() : [];
         public Guid? ActiveClaudeId { get; set; }
         public bool Resuming { get; set; }
