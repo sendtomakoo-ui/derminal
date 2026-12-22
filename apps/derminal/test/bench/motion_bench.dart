@@ -1,5 +1,6 @@
 // Build with flutter build windows --profile -t test/bench/motion_bench.dart.
 // The native Windows runner activates its window before Dart starts.
+// Set BENCH_NOSTREAM to measure UI motion without fake terminal output.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -173,11 +174,44 @@ Json _stats(String name, List<FrameTiming> frames) {
   };
 }
 
-Future<void> _measure(AppState app, File? output) async {
+// Render one moving box in the same window, before the workspace or its
+// stream exists. Exclude startup and scene changes from both samples.
+Future<(int, int)> _baseline() async {
+  runApp(
+    ColoredBox(
+      color: const Color(0xff101010),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(begin: -1, end: 1),
+        duration: const Duration(seconds: 3),
+        builder: (_, x, child) =>
+            Align(alignment: Alignment(x, 0), child: child),
+        child: const SizedBox.square(
+          dimension: 60,
+          child: ColoredBox(color: Color(0xff808080)),
+        ),
+      ),
+    ),
+  );
+  await WidgetsBinding.instance.endOfFrame;
+  await Future<void>.delayed(const Duration(milliseconds: 500));
+  final start = await _vsync();
+  await Future<void>.delayed(const Duration(milliseconds: 1500));
+  return (start, await _vsync());
+}
+
+Future<void> _measure(
+  AppState app,
+  File? output,
+  VoidCallback startWorkspace,
+) async {
   final frames = <FrameTiming>[];
   final binding = WidgetsBinding.instance;
   binding.addTimingsCallback(frames.addAll);
+  final (baselineStart, baselineEnd) = await _baseline();
+  startWorkspace();
+  await binding.endOfFrame;
   final steps = <String, VoidCallback>{
+    'no-motion': binding.scheduleFrame,
     'sidebar-close': () => _button('Hide sessions sidebar'),
     'sidebar-open': () => _button('Show sessions sidebar'),
     'details-open': () => _button('Session details'),
@@ -216,27 +250,35 @@ Future<void> _measure(AppState app, File? output) async {
     i < 40 && (frames.isEmpty || stamp(frames.last) < markers.last);
     i++
   ) {
+    // When the UI becomes idle the engine may have no more frames to
+    // flush its last batch. These vsyncs are outside the measured ranges.
+    binding.scheduleFrame();
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
   binding.removeTimingsCallback(frames.addAll);
   if (frames.isEmpty || stamp(frames.last) < markers.last) {
     throw StateError('Incomplete frame timing batch');
   }
-  final lines = <String>[];
+  List<FrameTiming> between(int start, int end) =>
+      frames.where((f) => stamp(f) >= start && stamp(f) < end).toList();
+  final lines = [
+    jsonEncode(_stats('baseline', between(baselineStart, baselineEnd))),
+  ];
   final measured = <FrameTiming>[];
+  final panels = <FrameTiming>[];
   for (final (i, name) in steps.keys.indexed) {
-    final sample = frames
-        .where((f) => stamp(f) >= markers[i] && stamp(f) < markers[i + 1])
-        .toList();
+    final sample = between(markers[i], markers[i + 1]);
     lines.add(jsonEncode(_stats(name, sample)));
     measured.addAll(sample);
+    if (name.startsWith('sidebar-') || name.startsWith('details-')) {
+      panels.addAll(sample);
+    }
   }
+  lines.add(jsonEncode(_stats('panels', panels)));
   lines.add(
     jsonEncode({
       ..._stats('total', measured),
-      'warmupFramesExcluded': frames
-          .where((f) => stamp(f) < markers.first)
-          .length,
+      'warmupFramesExcluded': between(baselineEnd, markers.first).length,
     }),
   );
   final report = '${lines.join('\n')}\n';
@@ -272,22 +314,25 @@ Future<void> main() async {
       app.select(id);
     }
     app.setSplit(_ids[1], vertical: true);
-    runApp(
-      Motion(
-        preference: MotionPreference.full,
-        child: MaterialApp(
-          theme: derminalTheme(desktop: true),
-          themeAnimationDuration: Duration.zero,
-          home: ListenableBuilder(
-            listenable: app,
-            builder: (_, _) => DesktopWorkspace(app: app, manageWindow: false),
+    await _measure(app, file, () {
+      runApp(
+        Motion(
+          preference: MotionPreference.full,
+          child: MaterialApp(
+            theme: derminalTheme(desktop: true),
+            themeAnimationDuration: Duration.zero,
+            home: ListenableBuilder(
+              listenable: app,
+              builder: (_, _) =>
+                  DesktopWorkspace(app: app, manageWindow: false),
+            ),
           ),
         ),
-      ),
-    );
-    output = Timer.periodic(const Duration(milliseconds: 16), host.stream);
-    await WidgetsBinding.instance.endOfFrame;
-    await _measure(app, file).timeout(const Duration(seconds: 45));
+      );
+      if (Platform.environment['BENCH_NOSTREAM'] == null) {
+        output = Timer.periodic(const Duration(milliseconds: 16), host.stream);
+      }
+    }).timeout(const Duration(seconds: 45));
     result = 0;
   } catch (error, stack) {
     stderr.writeln('$error\n$stack');
