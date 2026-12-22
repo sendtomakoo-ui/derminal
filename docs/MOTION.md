@@ -60,7 +60,8 @@ Curves: out `Cubic(.23, 1, .32, 1)`, in-out `Cubic(.77, 0, .175, 1)`, drawer `Cu
 ## Terminal pane
 
 - The status pill cross-fades, and approval pulses once.
-- The search bar, input notice, trimmed-output strip and exit summary slide 8 px and fade in over the terminal without resizing it. Search opened by shortcut is instant.
+- The search bar and input notice slide 8 px and fade in over the terminal without resizing it. They sit in the half without the cursor and move only after it settles. Search opened by shortcut is instant.
+- The trimmed-output strip and exit summary stay until the session changes. They take their own space instead of hiding output.
 - The signal line fades in when this device takes control.
 - The right-click menu grows from the pointer. Middle-mouse scrolling shows an on-screen marker with a 100 ms fade.
 

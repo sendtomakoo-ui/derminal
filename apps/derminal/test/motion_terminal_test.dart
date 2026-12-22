@@ -76,27 +76,33 @@ void main() {
         final rect = tester.getRect(terminal);
         final app = host.app;
         app.rejected[first] = 'Denied';
-        app.currentTerminal!.earlierOutputTrimmed = true;
         search.value = true;
         await tester.pump();
         await tester.pump(Motion.fade ~/ 2);
         final input = find.textContaining('Denied');
         final bar = find.byTooltip('Close search');
-        final trimmed = find.text('The host trimmed earlier output');
         final y = tester.getTopLeft(input).dy;
-        for (final f in [bar, input, trimmed]) {
+        for (final f in [bar, input]) {
           expect(above<Opacity>(tester, f).opacity, inExclusiveRange(0, 1));
           expect(tester.getCenter(f).dy, greaterThan(rect.center.dy));
         }
         await tester.pump(Motion.fade ~/ 2);
         expect(above<Opacity>(tester, input).opacity, 1);
         expect(tester.getTopLeft(input).dy, reduced ? y : lessThan(y));
-        app.currentTerminal!.terminal.write('\x1b[999;1H');
+        // A redraw that passes through the other half moves nothing.
+        final terminalModel = app.currentTerminal!.terminal;
+        terminalModel.write('\x1b[999;1H');
+        await tester.pump(Motion.viewFade ~/ 2);
         await tester.pump();
+        expect(tester.getCenter(input).dy, greaterThan(rect.center.dy));
+        terminalModel.write('\x1b[1;1H');
+        await tester.pump(Motion.viewFade);
+        expect(tester.getCenter(input).dy, greaterThan(rect.center.dy));
+        terminalModel.write('\x1b[999;1H');
+        await tester.pump(Motion.viewFade);
         await tester.pump();
-        expect(tester.getCenter(trimmed).dy, lessThan(rect.center.dy));
+        expect(tester.getCenter(input).dy, lessThan(rect.center.dy));
         app.rejected.clear();
-        app.currentTerminal!.earlierOutputTrimmed = false;
         search.value = false;
         await tester.pump();
         await tester.pump(Motion.fade ~/ 2);
@@ -123,7 +129,7 @@ void main() {
     expect(host.sent('resize'), isEmpty);
   });
   testWidgets(
-    'control fades in, approval pulses once and exit overlays the grid',
+    'control fades in, approval pulses once and exit hides no output',
     (tester) async {
       final host = await startPane(tester, controlled: false);
       void status(String value) => host.emit('sessions', {
@@ -156,18 +162,16 @@ void main() {
       expect(above<Opacity>(tester, label).opacity, lessThan(1));
       await tester.pump(Motion.fade * 2);
       expect(above<Opacity>(tester, label).opacity, 1);
-      final size = tester.getSize(find.byType(TerminalView));
-      host.messages.clear();
       status('completed');
-      await tester.pump();
-      await tester
-          .pump(); // Deliver the host stream before timing the transition.
-      await tester.pump(Motion.fade ~/ 2);
-      final summary = find.textContaining('The session has completed.');
-      expect(above<Opacity>(tester, summary).opacity, inExclusiveRange(0, 1));
+      host.app.currentTerminal!.earlierOutputTrimmed = true;
       await tester.pumpAndSettle();
-      expect(tester.getSize(find.byType(TerminalView)).height, size.height);
-      expect(host.sent('resize'), isEmpty);
+      final output = tester.getRect(find.byType(TerminalView));
+      for (final notice in [
+        find.textContaining('The session has completed.'),
+        find.text('The host trimmed earlier output'),
+      ]) {
+        expect(tester.getRect(notice).overlaps(output), isFalse);
+      }
       expect(tester.binding.transientCallbackCount, 0);
     },
   );

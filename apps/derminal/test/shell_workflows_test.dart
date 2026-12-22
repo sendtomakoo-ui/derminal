@@ -420,6 +420,8 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'needle');
       await tester.pump(const Duration(milliseconds: 170));
+      // A slow scan yields and finishes in a later frame.
+      await tester.pumpAndSettle();
       expect(find.text('2/2'), findsOneWidget);
       expect(handle.controller.highlights, hasLength(1));
       await tester.tap(find.byTooltip('Previous match'));

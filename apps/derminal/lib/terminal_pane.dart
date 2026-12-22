@@ -94,6 +94,7 @@ class _TerminalPaneState extends State<TerminalPane> {
   double _pinchFont = 14;
   final _pinchPreview = ValueNotifier<double?>(null);
   final _cursorLow = ValueNotifier(false);
+  Timer? _cursorMove;
   bool _restoring = false;
   int _inputEpoch = 0;
   int _lockEpoch = 0;
@@ -369,10 +370,15 @@ class _TerminalPaneState extends State<TerminalPane> {
   bool get _cursorInLowerHalf => _bound.buffer.cursorY * 2 >= _bound.viewHeight;
 
   void _terminalChanged() {
-    // xterm may notify during layout. Move just the overlay, never the grid.
-    if (_cursorLow.value != _cursorInLowerHalf) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _cursorLow.value = _cursorInLowerHalf;
+    // Programs jump the cursor around while they redraw. Move the overlay only
+    // once it stays in the other half, so buttons don't dodge a tap.
+    if (_cursorLow.value == _cursorInLowerHalf) {
+      _cursorMove?.cancel();
+      _cursorMove = null;
+    } else {
+      _cursorMove ??= Timer(Motion.viewFade, () {
+        _cursorMove = null;
+        _cursorLow.value = _cursorInLowerHalf;
       });
     }
     _restore();
@@ -1368,8 +1374,9 @@ class _TerminalPaneState extends State<TerminalPane> {
     final overlays = ValueListenableBuilder<bool>(
       valueListenable: _cursorLow,
       builder: (context, cursorLow, _) {
-        final top = cursorLow || !active;
-        final alignment = top ? Alignment.topCenter : Alignment.bottomCenter;
+        final alignment = cursorLow
+            ? Alignment.topCenter
+            : Alignment.bottomCenter;
         return Align(
           alignment: alignment,
           child: FractionallySizedBox(
@@ -1383,12 +1390,12 @@ class _TerminalPaneState extends State<TerminalPane> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _PaneOverlay(
-                      top: top,
+                      top: cursorLow,
                       instant: widget.instantSearch,
                       child: widget.search ? _searchBar() : null,
                     ),
                     _PaneOverlay(
-                      top: top,
+                      top: cursorLow,
                       child: rejected != null || unconfirmed > 0
                           ? Material(
                               color: c.deck,
@@ -1417,43 +1424,9 @@ class _TerminalPaneState extends State<TerminalPane> {
                             )
                           : null,
                     ),
-                    _PaneOverlay(
-                      top: top,
-                      child: handle.earlierOutputTrimmed
-                          ? Material(
-                              color: c.deck,
-                              child: Semantics(
-                                liveRegion: true,
-                                child: Tooltip(
-                                  message: 'The host can no longer replay the full history.',
-                                  child: Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      horizontal: c.layout.spacing,
-                                      vertical: c.layout.spacing / 3,
-                                    ),
-                                    child: Text(
-                                      'The host trimmed earlier output',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: c.muted,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            )
-                          : null,
-                    ),
-                    _PaneOverlay(
-                      top: top,
-                      child: session.status.hasExitResult
-                          ? _exitSummary(context, c)
-                          : null,
-                    ),
                     if (widget.mobile)
                       PhoneBar(
+                        fromTop: cursorLow,
                         child:
                             active &&
                                 current == SessionStatus.approval &&
@@ -1659,6 +1632,28 @@ class _TerminalPaneState extends State<TerminalPane> {
             ),
           ],
         ),
+        // These stay until the session changes, so they take their own space
+        // instead of hiding output. An error can be on the first line.
+        if (handle.earlierOutputTrimmed)
+          Semantics(
+            liveRegion: true,
+            child: Tooltip(
+              message: 'The host can no longer replay the full history.',
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: c.layout.spacing,
+                  vertical: c.layout.spacing / 3,
+                ),
+                child: Text(
+                  'The host trimmed earlier output',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.muted, fontSize: 12),
+                ),
+              ),
+            ),
+          ),
+        if (session.status.hasExitResult) _exitSummary(context, c),
         if (widget.mobile)
           Expanded(
             child: Focus.withExternalFocusNode(
@@ -1715,6 +1710,7 @@ class _TerminalPaneState extends State<TerminalPane> {
     _clearHighlight();
     _scroll.dispose();
     _pinchPreview.dispose();
+    _cursorMove?.cancel();
     _cursorLow.dispose();
     _focus.removeListener(_clearCompositionOnBlur);
     _focus.dispose();

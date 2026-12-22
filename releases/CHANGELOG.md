@@ -10,7 +10,7 @@
 - Each device keeps its own terminal text size even when you sync themes. DERMINAL asks before discarding unsaved theme or keyboard changes and before closing any live session.
 - Pairing requests show the phone's IP address. Session details name the phone in control. On Windows, choose "Load older events" to see more of the audit log.
 - DERMINAL has a new look with smooth motion on Windows and Android. The terminal sits in its own card. Panels, tabs, menus, dialogs and phone pages move from where they belong, and the terminal rewraps once when a panel stops moving. Anything you start from the keyboard is still instant.
-- In Settings, set "Motion" to "Follow system", "Full" or "Reduced" on each device. "Reduced" keeps fades and drops movement.
+- In Settings, set "Motion" to "Follow system", "Full" or "Reduced" on each device. "Reduced" removes movement and keeps most fades.
 
 ### Fixes
 

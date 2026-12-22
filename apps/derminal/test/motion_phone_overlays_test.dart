@@ -25,8 +25,14 @@ void main() {
     await tester.pump(Motion.panel);
     final terminal = app.currentTerminal!.terminal;
     terminal.write('\x1b[999;1H');
+    await tester.pump(Motion.viewFade);
     app.update(first, state: 'approval');
+    await tester.pump();
+    await tester.pump(Motion.panel ~/ 2);
+    final prompt = find.text('Answer the approval prompt.');
+    final entering = tester.getTopLeft(prompt).dy;
     await settled(tester);
+    expect(entering, lessThan(tester.getTopLeft(prompt).dy));
     expect(terminal.buffer.cursorY, terminal.viewHeight - 1);
     final view = find.byType(TerminalView);
     final grid = tester.getRect(view);

@@ -59,7 +59,8 @@ class _ComposeController extends AnimationController {
 
 /// Both bars occupy the overlay, never the terminal's layout.
 class PhoneBar extends StatelessWidget {
-  const PhoneBar({super.key, this.child});
+  const PhoneBar({super.key, this.fromTop = false, this.child});
+  final bool fromTop;
   final Widget? child;
 
   @override
@@ -67,7 +68,7 @@ class PhoneBar extends StatelessWidget {
     child: AnimatedSwitcher(
       duration: Motion.panel,
       layoutBuilder: (current, previous) => Stack(
-        alignment: Alignment.bottomCenter,
+        alignment: fromTop ? Alignment.topCenter : Alignment.bottomCenter,
         children: [
           for (final old in previous)
             ExcludeFocus(
@@ -76,28 +77,37 @@ class PhoneBar extends StatelessWidget {
           ?current,
         ],
       ),
-      transitionBuilder: _transition,
+      transitionBuilder: fromTop ? _down : _up,
       child: child,
     ),
   );
 
-  static Widget _transition(Widget child, Animation<double> animation) =>
-      Builder(
-        builder: (context) => Motion.reduced(context)
-            ? FadeTransition(
-                opacity: animation.drive(CurveTween(curve: Curves.ease)),
-                child: child,
-              )
-            : SlideTransition(
-                position: animation.drive(
-                  Tween(
-                    begin: const Offset(0, 1),
-                    end: Offset.zero,
-                  ).chain(CurveTween(curve: Motion.drawer)),
-                ),
-                child: child,
-              ),
-      );
+  static Widget _up(Widget child, Animation<double> animation) =>
+      _slide(child, animation, 1);
+
+  static Widget _down(Widget child, Animation<double> animation) =>
+      _slide(child, animation, -1);
+
+  static Widget _slide(
+    Widget child,
+    Animation<double> animation,
+    double edge,
+  ) => Builder(
+    builder: (context) => Motion.reduced(context)
+        ? FadeTransition(
+            opacity: animation.drive(CurveTween(curve: Curves.ease)),
+            child: child,
+          )
+        : SlideTransition(
+            position: animation.drive(
+              Tween(
+                begin: Offset(0, edge),
+                end: Offset.zero,
+              ).chain(CurveTween(curve: Motion.drawer)),
+            ),
+            child: child,
+          ),
+  );
 }
 
 enum _Slot { viewport, deck }
