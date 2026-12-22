@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 // xterm 4.0.0 does not expose its IME action handler or logical key map.
@@ -1059,58 +1060,65 @@ class _TerminalPaneState extends State<TerminalPane> {
       return 'Could not send. Check the connection and try again.';
     }
 
-    await showModalBottomSheet<void>(
-      sheetAnimationStyle: Motion.native(context, Motion.sheetStyle),
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (sheet) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheet).bottom),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(18),
-          child: StatefulBuilder(
-            builder: (context, update) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Compose text',
-                  style: Theme.of(sheet).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: text,
-                  onChanged: (value) => text = value,
-                  keyboardType: TextInputType.multiline,
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 6,
-                  decoration: InputDecoration(
-                    hintText: 'DERMINAL sends Enter after your text.',
-                    errorText: error,
-                    errorMaxLines: 3,
+    await Navigator.of(context).push(
+      _ComposeRoute(
+        instant: Motion.fromKeyboard,
+        barrierLabel: MaterialLocalizations.of(context)
+            .modalBarrierDismissLabel,
+        builder: (sheet) => Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(sheet).bottom,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(18),
+            child: StatefulBuilder(
+              builder: (context, update) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Compose text',
+                    style: Theme.of(sheet).textTheme.titleLarge,
                   ),
-                ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: () {
-                      final message = send();
-                      if (mounted && handle == target) {
-                        _failedDraft = message == null ? null : text;
-                      }
-                      if (message == null) {
-                        Navigator.pop(sheet);
-                      } else {
-                        update(() => error = message);
-                      }
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    initialValue: text,
+                    onChanged: (value) {
+                      text = value;
+                      // Dismissing by drag or back must not lose unsent text.
+                      if (mounted && handle == target) _failedDraft = value;
                     },
-                    icon: const Icon(Icons.send),
-                    label: const Text('Send with Enter'),
+                    keyboardType: TextInputType.multiline,
+                    autofocus: true,
+                    minLines: 2,
+                    maxLines: 6,
+                    decoration: InputDecoration(
+                      hintText: 'DERMINAL sends Enter after your text.',
+                      errorText: error,
+                      errorMaxLines: 3,
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FilledButton.icon(
+                      onPressed: () {
+                        final message = send();
+                        if (mounted && handle == target) {
+                          _failedDraft = message == null ? null : text;
+                        }
+                        if (message == null) {
+                          Navigator.pop(sheet);
+                        } else {
+                          update(() => error = message);
+                        }
+                      },
+                      icon: const Icon(Icons.send),
+                      label: const Text('Send with Enter'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -1712,6 +1720,118 @@ class _TerminalPaneState extends State<TerminalPane> {
     _query.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+}
+
+// A modal route keeps the barrier, keyboard focus and back handling. One
+// controller drives entry, interactive drag and the spring back to rest.
+class _ComposeRoute extends PopupRoute<void> {
+  _ComposeRoute({
+    required this.builder,
+    required this.instant,
+    required this.barrierLabel,
+  });
+  final WidgetBuilder builder;
+  final bool instant;
+  bool _direct = false;
+
+  @override
+  final String barrierLabel;
+  @override
+  bool get barrierDismissible => true;
+  @override
+  Color get barrierColor => Colors.black54;
+  @override
+  Duration get transitionDuration => instant ? Duration.zero : Motion.page;
+
+  double get _position =>
+      _direct ? controller!.value : Motion.drawer.transform(controller!.value);
+
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) {
+    final reduced = Motion.reduced(context);
+    final c = DerminalTheme.of(context);
+    return SafeArea(
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: AnimatedBuilder(
+          animation: animation,
+          builder: (_, child) => reduced
+              ? Opacity(opacity: _position, child: child)
+              : FractionalTranslation(
+                  translation: Offset(0, 1 - _position),
+                  child: child,
+                ),
+          child: Builder(
+            builder: (sheet) => GestureDetector(
+              onVerticalDragStart: (_) {
+                final start = _position;
+                _direct = true;
+                controller!.value = start;
+              },
+              onVerticalDragUpdate: (drag) {
+                controller!.value =
+                    (controller!.value - drag.delta.dy / sheet.size!.height)
+                        .clamp(.001, 1);
+              },
+              onVerticalDragCancel: () => _release(0),
+              onVerticalDragEnd: (drag) =>
+                  _release((drag.primaryVelocity ?? 0) / sheet.size!.height),
+              child: Material(
+                color: c.deck,
+                shape: Theme.of(context).bottomSheetTheme.shape,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      height: 32,
+                      width: double.infinity,
+                      child: Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: c.muted,
+                            borderRadius: BorderRadius.circular(c.radius),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Flexible(child: Builder(builder: builder)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _release(double speed) {
+    if (!isCurrent) return;
+    final progress = controller!;
+    if (speed > 1 || progress.value < .5) {
+      navigator!.pop();
+    } else if (instant) {
+      progress.value = 1;
+    } else {
+      progress
+          .animateWith(
+            SpringSimulation(
+              Motion.sheetSpring,
+              progress.value,
+              1,
+              -speed,
+              snapToEnd: true,
+            ),
+          )
+          .then((_) => _direct = false);
+    }
   }
 }
 
