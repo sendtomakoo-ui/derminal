@@ -528,6 +528,11 @@ internal sealed class SessionManager
 
     public string? SetMetadata(ClientIdentity client, Guid sid, string action, JsonElement value)
     {
+        if (action == "rename")
+        {
+            return Rename(client, sid, value.StringValue(), "derminal");
+        }
+
         lock (_gate)
         {
             if (!client.CanWrite)
@@ -542,7 +547,6 @@ internal sealed class SessionManager
 
             SessionItem? updated = action switch
             {
-                "rename" when value.StringValue() is { Length: > 0 and <= 256 } title && !string.IsNullOrWhiteSpace(title) => item with { Title = title },
                 "set_group" when value.StringValue() is { Length: <= 128 } group => item with { Group = group },
                 "pin" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => item with { Pinned = value.GetBoolean() },
                 _ => null,
@@ -552,15 +556,7 @@ internal sealed class SessionManager
                 return "invalid_value";
             }
 
-            if (action == "rename")
-            {
-                SaveTitle(updated);
-            }
-            else
-            {
-                Save(updated);
-            }
-
+            Save(updated);
             return null;
         }
     }
