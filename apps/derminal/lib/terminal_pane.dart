@@ -29,8 +29,9 @@ class TerminalPane extends StatefulWidget {
     required this.search,
     required this.closeSearch,
     this.openSearch,
-    this.mobile = false,
+    this.instantSearch = false,
     this.deferResize = false,
+    this.mobile = false,
     this.onKeyEvent,
     this.actions = const [],
   });
@@ -38,10 +39,11 @@ class TerminalPane extends StatefulWidget {
   final Session session;
   final TerminalSession handle;
   final bool search;
+  final bool instantSearch;
+  final bool deferResize;
   final VoidCallback closeSearch;
   final VoidCallback? openSearch;
   final bool mobile;
-  final bool deferResize;
   final FocusOnKeyEventCallback? onKeyEvent;
   final List<Widget> actions;
 
