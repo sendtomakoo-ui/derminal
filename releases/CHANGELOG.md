@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.1+9 — local build, 2026-12-22
+
+- Fixes typing on Windows. In 1.3.0, the terminal ignored letters, numbers and symbols. Paste and shortcuts still worked.
+- Fast typing no longer risks repeating letters on Windows.
+
 ## 1.3.0+8 — local build, 2026-12-22
 
 - [PowerShell + Claude](INSTALL.md#new-sessions) now shows when Claude is working, waiting or asking for approval. It tracks the conversation, folder, model and token use. After Claude exits, choose "Resume conversation" on that session to reopen it in a new PowerShell terminal.

@@ -164,6 +164,40 @@ void main() {
     variant: _windows,
   );
 
+  testWidgets('typing connects with the view ID the Windows engine requires', (
+    tester,
+  ) async {
+    await _open(tester);
+    expect(
+      tester.testTextInput.setClientArgs?['viewId'],
+      tester.view.viewId,
+      reason: 'Windows drops all typed text when setClient has no view ID.',
+    );
+  }, variant: _windows);
+
+  testWidgets('typing ahead of the platform reset sends each letter once', (
+    tester,
+  ) async {
+    final app = await _open(tester);
+    void engine(String text) => tester.testTextInput.updateEditingValue(
+      TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      ),
+    );
+    // Windows keeps adding to its text until it handles our reset.
+    engine('a');
+    engine('ab');
+    engine('abb');
+    await tester.pump();
+    // After the reset, the same letter is new input again.
+    engine('b');
+    await tester.pump();
+    engine('b');
+    await tester.pump();
+    expect(app.inputData, ['a', 'b', 'b', 'b', 'b']);
+  }, variant: _windows);
+
   testWidgets(
     'search owns its shortcuts, toolbar paste and copy return focus to terminal',
     (tester) async {

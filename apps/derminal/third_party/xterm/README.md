@@ -11,3 +11,6 @@ Local changes:
   encode legacy rows as one-based exactly once.
 - Encode Alt+letter as lowercase unless Shift is held.
 - Preserve interior blank cells in extracted text, excluding wide glyph fillers.
+- Pass the view ID when opening a text connection. The Windows engine rejects
+  the connection without it and drops all typed text.
+- On desktop, send each typed letter once when typing outruns the platform reset.

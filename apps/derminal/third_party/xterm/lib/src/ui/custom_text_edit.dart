@@ -160,6 +160,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
       _connection!.show();
     } else {
       final config = TextInputConfiguration(
+        // The Windows engine rejects a text client that has no view ID.
+        viewId: View.of(context).viewId,
         inputType: widget.inputType,
         inputAction: widget.inputAction,
         keyboardAppearance: widget.keyboardAppearance,
@@ -169,6 +171,7 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
       );
 
       _connection = TextInput.attach(this, config);
+      _consumed = '';
 
       _connection!.show();
 
@@ -196,6 +199,31 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
         );
 
   late var _currentEditingState = _initEditingState.copyWith();
+
+  // Text already sent to the terminal that the platform still holds because it
+  // has not handled our reset. Updates repeat it when typing outruns the reset.
+  String _consumed = '';
+
+  void _insertOnce(String text) {
+    final fresh =
+        text.startsWith(_consumed) ? text.substring(_consumed.length) : text;
+    _consumed = text;
+    if (fresh.isNotEmpty) {
+      widget.onInsert(fresh);
+    }
+  }
+
+  // Same call as TextInputConnection.setEditingState, but it reports when the
+  // platform has handled it. Every later update starts from empty text.
+  void _resetPlatformText() {
+    void handled([Object? _]) => _consumed = '';
+    SystemChannels.textInput
+        .invokeMethod<void>(
+          'TextInput.setEditingState',
+          _initEditingState.toJSON(),
+        )
+        .then(handled, onError: handled);
+  }
 
   @override
   TextEditingValue? get currentTextEditingValue {
@@ -228,13 +256,21 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
         _initEditingState.text.length,
       );
 
-      widget.onInsert(textDelta);
+      if (widget.deleteDetection) {
+        widget.onInsert(textDelta);
+      } else {
+        _insertOnce(textDelta);
+      }
     }
 
     // Reset editing state if composing is done
     if (_currentEditingState.composing.isCollapsed &&
         _currentEditingState.text != _initEditingState.text) {
-      _connection!.setEditingState(_initEditingState);
+      if (widget.deleteDetection) {
+        _connection!.setEditingState(_initEditingState);
+      } else {
+        _resetPlatformText();
+      }
     }
   }
 
