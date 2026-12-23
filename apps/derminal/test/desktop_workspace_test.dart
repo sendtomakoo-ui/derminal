@@ -9,6 +9,19 @@ import 'package:xterm/xterm.dart';
 
 import 'client_fixture.dart';
 
+/// Types the way the engine does: only a connected text client receives it.
+Iterable<Object?> typed(WidgetTester tester, ClientHost host, String text) {
+  final before = host.sent('input').length;
+  if (tester.testTextInput.hasAnyClients) tester.testTextInput.enterText(text);
+  return host.sent('input').skip(before).map((m) => '${m['sid']} ${m['data']}');
+}
+
+Json mine(String sid, [String title = 'Mine']) => item(sid, {
+  'title': title,
+  'controller': 'local',
+  'controllerConnectionId': 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+});
+
 void main() {
   setUp(() => preferences());
 
@@ -252,5 +265,89 @@ void main() {
     });
     await tester.pump();
     expect(host.app.selected, second);
+  });
+
+  group('typing without clicking the terminal first', () {
+    Future<ClientHost> open(WidgetTester tester) async {
+      final host = await start(tester);
+      host.emit('sessions', {
+        'items': [mine(first, 'First'), mine(second, 'Second')],
+      });
+      await tester.pumpAndSettle();
+      return host;
+    }
+
+    testWidgets('reaches the session shown at launch', (tester) async {
+      final host = await open(tester);
+      expect(typed(tester, host, 'a'), ['$first a']);
+    });
+
+    testWidgets('follows the selected session', (tester) async {
+      final host = await open(tester);
+      host.app.select(second);
+      await tester.pumpAndSettle();
+      expect(typed(tester, host, 'b'), ['$second b']);
+    });
+
+    testWidgets('reaches a resumed session once it can be controlled', (
+      tester,
+    ) async {
+      final host = await open(tester);
+      final resumed = newId();
+      host.emit('session_update', {
+        'item': item(resumed, {'title': 'Resumed'}),
+      });
+      host.emit('session_removed', {'sid': first});
+      host.emit('created', {'sid': resumed});
+      await tester.pumpAndSettle();
+      host.emit('session_update', {'item': mine(resumed, 'Resumed')});
+      await tester.pumpAndSettle();
+      expect(typed(tester, host, 'c'), ['$resumed c']);
+    });
+
+    testWidgets('returns after leaving the session filter', (tester) async {
+      final host = await open(tester);
+      await tester.showKeyboard(find.byType(EditableText).first);
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pumpAndSettle();
+      expect(typed(tester, host, 'd'), ['$first d']);
+    });
+
+    testWidgets('a session closed by the host leaves the filter alone', (
+      tester,
+    ) async {
+      final host = await open(tester);
+      final filter = find.byType(EditableText).first;
+      await tester.showKeyboard(filter);
+      host.emit('session_removed', {'sid': first});
+      await tester.pumpAndSettle();
+      expect(host.app.selected, second);
+      expect(
+        tester.widget<EditableText>(filter).focusNode.hasPrimaryFocus,
+        isTrue,
+      );
+    });
+
+    testWidgets('a session opened behind a dialog waits for it to close', (
+      tester,
+    ) async {
+      final host = await open(tester);
+      final field = FocusNode();
+      addTearDown(field.dispose);
+      final context = tester.element(find.byType(DesktopWorkspace));
+      showDialog<void>(
+        context: context,
+        builder: (_) => Dialog(child: TextField(focusNode: field)),
+      );
+      await tester.pumpAndSettle();
+      field.requestFocus();
+      await tester.pump();
+      host.app.select(second);
+      await tester.pumpAndSettle();
+      expect(field.hasPrimaryFocus, isTrue);
+      Navigator.pop(context);
+      await tester.pumpAndSettle();
+      expect(typed(tester, host, 'e'), ['$second e']);
+    });
   });
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2+10 — local build, 2026-12-22
+
+- On Windows, you can type as soon as a session opens. In 1.3.1, letters were lost until you clicked inside the terminal after starting, resuming or switching sessions.
+- Typing also returns to the terminal after you leave the session filter or close a dialog.
+
 ## 1.3.1+9 — local build, 2026-12-22
 
 - Fixes typing on Windows. In 1.3.0, the terminal ignored letters, numbers and symbols. Paste and shortcuts still worked.
