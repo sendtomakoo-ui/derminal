@@ -63,6 +63,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   String? _searchSid;
   bool _instantSearch = false;
   final _filter = TextEditingController();
+  final _shellFocus = FocusNode(debugLabel: 'Workspace');
   final _paneKeys = <String, GlobalKey>{};
   final _tabKeys = <String, GlobalKey>{};
   final _rowKeys = <String, GlobalKey>{};
@@ -312,6 +313,22 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
   void _trackPane() {
     final sid = _focusedSession?.sid;
     if (app.focusedPane != sid) setState(() => app.focusedPane = sid);
+    if (_nothingFocused) _typeInTerminal(() => _nothingFocused);
+  }
+
+  // The workspace holds focus only for its shortcuts. Letters sent there are
+  // lost, so the selected terminal takes over.
+  bool get _nothingFocused =>
+      _shellFocus.hasPrimaryFocus ||
+      FocusScope.of(context, createDependency: false).hasPrimaryFocus;
+
+  // Waits a frame because a newly selected terminal is not built yet.
+  void _typeInTerminal(bool Function() wanted) {
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (mounted && wanted()) _focusTerminal(app.selected);
+      })
+      ..ensureVisualUpdate();
   }
 
   Session? get _focusedSession {
@@ -391,7 +408,15 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
       } else {
         _glide.forward(from: 0);
       }
+      final closed = !app.sessions.containsKey(_active);
       _active = next;
+      // Never pull focus out of a dialog, or out of a text field because a
+      // session closed. _trackPane covers the dialog once it is dismissed.
+      _typeInTerminal(
+        () =>
+            (ModalRoute.of(context)?.isCurrent ?? true) &&
+            !(closed && _inTextField),
+      );
     }
     if (_order.length == app.tabs.length) return;
     final adding = _order.length < app.tabs.length;
@@ -459,6 +484,11 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     }
     return KeyEventResult.handled;
   }
+
+  bool get _inTextField =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() !=
+      null;
 
   void _focusTerminal(String? sid) {
     if (sid == null) return;
@@ -1437,6 +1467,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
           scheduleMicrotask(() => _pointerUp = false);
         },
         child: Focus(
+          focusNode: _shellFocus,
           autofocus: true,
           onKeyEvent: _shortcuts,
           child: _full
@@ -1551,6 +1582,7 @@ class _DesktopWorkspaceState extends State<DesktopWorkspace>
     _paneKeys.clear();
     _tabKeys.clear();
     _filter.dispose();
+    _shellFocus.dispose();
     super.dispose();
   }
 }

@@ -1,6 +1,11 @@
 # DERMINAL handoff, 2026-12-22
 
-**Deployed:** Windows and the phone both run 1.3.1+9. Do not use 1.3.0 on Windows. Its terminal ignores typed letters, numbers and symbols.
+**Deployed:** Windows and the phone both run 1.3.2+10. On Windows, do not use 1.3.0, where the terminal ignores typed letters, numbers and symbols, or 1.3.1, where it ignores them until you click inside it.
+
+## What's in 1.3.2
+
+- On Windows, typing goes to the selected terminal without a click after you start, resume or switch sessions. The workspace used to keep keyboard focus for its shortcuts, so letters were lost.
+- Typing returns to the terminal after you leave the session filter or close a dialog. A session that closes on its own does not interrupt typing in the filter.
 
 ## What's in 1.3.1
 
@@ -20,14 +25,15 @@ See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.m
 
 ## Verification
 
-**Local release `9d1c7a6` (`release/1.3.1`):**
+**Local release `39bebb9` (`release/1.3.2`):**
 
-- Windows: installed in place over 1.3.0+8. The app reported 1.3.1+9. The host and hook reported 1.3.1.0. The window opened and the host responded.
-- Android: `adb install -r` succeeded over 1.3.0+8 with DERMINAL in the background. Android reported 1.3.1, version code 9. The installed base APK's SHA-256 matched the release APK.
-- Typing: a test build ran the real terminal pane on the Windows engine without a host. Posted key messages arrived once each, in order, at normal speed, in a burst and after the window lost and regained focus.
-- `flutter test --concurrency=2` exited 0, 391 passed, 0 failed. `flutter analyze` found no issues.
-- `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 175 passed, 0 failed, 0 skipped.
-- `scripts/test-release.ps1` and `scripts/build-release.ps1` both exited 0 for 1.3.1+9. All three packages matched `SHA256SUMS.txt`. The APK verified against the expected release certificate. The Windows installer was unsigned.
+- Windows: installed in place over 1.3.1+9. The app reported 1.3.2+10. The host and hook reported 1.3.2.0. The window opened and the host responded.
+- Android: `adb install -r` succeeded over 1.3.1+9 with DERMINAL in the background. Android reported 1.3.2, version code 10. The installed base APK's SHA-256 matched the release APK.
+- Typing: a test build ran the whole desktop app on the Windows engine with a fake host. With real keyboard input (`SendInput`), letters reached a resumed session without a click. Before the fix, the same test lost them. The test window lost focus before the second-session step, so that step passed only with posted key messages.
+- `flutter test` passed all 397 tests in two consecutive runs. An earlier run of the same code failed two search tests in `terminal_input_test.dart`, which passed when rerun. They look timing-related: search pauses after 3 ms of work and the tests allow a fixed number of frames. `flutter analyze` found no issues.
+- In `host/`, `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 175 passed, 0 failed, 0 skipped.
+- `scripts/test-release.ps1` and `scripts/build-release.ps1` both exited 0 for 1.3.2+10. All three packages matched `SHA256SUMS.txt`. The APK verified against the expected release certificate. The Windows installer was unsigned.
+- `scripts/check-update.ps1` exited 1. Its taskbar check reported a blank path. The startup, version and running-host checks passed.
 
 **Windows profile: the 4.2 ms target was not met.** At `cc0b96c`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
 
@@ -42,13 +48,14 @@ Use the matching set in `releases/`. [Verify the hashes and signatures](../relea
 
 - `DERMINAL-Setup-Windows-x64.exe`
 - `DERMINAL-Portable-Windows-x64.zip`
-- `DERMINAL-Android.apk` (version 1.3.1, code 9)
+- `DERMINAL-Android.apk` (version 1.3.2, code 10)
 - `SHA256SUMS.txt`
 
 ### Rollback copies
 
 Earlier packages and manifests under `releases/staging/`:
 
+- `previous-1.3.1+9/` (typing needs a click inside the terminal on Windows)
 - `previous-1.3.0+8/` (typing does not work on Windows)
 - `previous-1.2.3+7/`
 - `previous-1.2.2+6-0087276bc0084d7b9d28b2f97cfff176/`
