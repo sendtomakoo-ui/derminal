@@ -33,6 +33,16 @@ String _formatUuid(List<int> bytes) {
       '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
+final _uuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
+
+String? uuid(Object? value) {
+  final id = text(value)?.toLowerCase();
+  if (id == null || id == '00000000-0000-0000-0000-000000000000') return null;
+  return _uuidPattern.hasMatch(id) ? id : null;
+}
+
 final _secureRandom = Random.secure();
 
 Uint8List randomBytes(int count) => Uint8List.fromList(
@@ -112,6 +122,8 @@ class InputTracker {
 
   void sent(String id, String sid) => _outstanding[id] = sid;
   String? answered(String id) => _outstanding.remove(id);
+  void forget(String sid) =>
+      _outstanding.removeWhere((_, value) => value == sid);
 
   List<String> disconnect() {
     final sessions = _outstanding.values.toList(growable: false);
@@ -198,6 +210,73 @@ class PairOffer {
   final String hostName;
 }
 
+const clientCapabilities = ['snapshot_pages'];
+
+const _hostReasons = {
+  'invalid_request': 'The host could not understand the request.',
+  'input_too_large': 'Send a smaller selection of text.',
+  'not_running': 'The session is no longer running.',
+  'not_controller': 'Take control of this session first.',
+  'input_busy': 'The terminal is busy. Try again in a moment.',
+  'local_only': 'This action is available only on the host PC.',
+  'read_only': 'This device has read-only access.',
+  'unavailable': 'This action is currently unavailable.',
+  'host_error': 'The host encountered an error. Try again.',
+  'unknown_session': 'The host could not find this session.',
+  'invalid_cwd': 'Choose an existing project folder on the host PC.',
+  'cwd_not_approved': 'Approve this folder in Settings on the host PC first.',
+  'claude_not_found': 'The host could not find Claude Code.',
+  'hook_not_found': 'The host could not find the DERMINAL hook.',
+  'claude_launch_failed': 'The host could not start Claude Code.',
+  'cmd_requires_local_cwd': 'Choose a local folder for Command Prompt.',
+  'session_live': 'This conversation is already running.',
+  'unknown_resume_cwd': 'The host could not find the conversation’s folder.',
+  'resume_cwd_mismatch': 'Resume this conversation in its original folder.',
+  'resize_failed': 'The host could not resize the terminal.',
+  'invalid_value': 'The host could not use this value.',
+  'claude_name_unavailable': 'The name could not be saved in Claude. Send Claude a message, then try again.',
+  'active': 'The session is active. To stop it, choose "Close session" again.',
+  'tailnet_unavailable': 'Connect the host PC to Tailscale first.',
+  'invalid_pair_decision': 'The host could not apply this pairing decision.',
+  'unknown_device': 'The host could not find this device.',
+  'invalid_approved_dirs': 'Check the list of approved folders.',
+  'invalid_approved_dir': 'Choose an existing folder to approve.',
+  'invalid_scrollback': 'Choose a valid scrollback size.',
+  'invalid_startup': 'The host could not apply the startup setting.',
+  'theme_too_large': 'The theme exceeds the 64 KiB sync limit.',
+};
+
+String hostReason(Object? code) =>
+    _hostReasons[code] ?? 'The host could not complete the request.';
+
+enum SessionKind { managed, resumed, powershell }
+
+enum SessionActivity { claude, powershell, unknown }
+
+enum ClaudeAccountState { loggedIn, loggedOut, unknown }
+
+enum ClaudeAccountMethod { account, apiKey }
+
+class ClaudeAccount {
+  const ClaudeAccount([this.state = ClaudeAccountState.unknown, this.method]);
+
+  factory ClaudeAccount.parse(Object? value) {
+    final data = jsonObject(value);
+    final state =
+        ClaudeAccountState.values.asNameMap()[data?['state']] ??
+        ClaudeAccountState.unknown;
+    return ClaudeAccount(
+      state,
+      state == ClaudeAccountState.loggedIn
+          ? ClaudeAccountMethod.values.asNameMap()[data?['method']]
+          : null,
+    );
+  }
+
+  final ClaudeAccountState state;
+  final ClaudeAccountMethod? method;
+}
+
 enum SessionStatus {
   starting,
   running,
@@ -215,7 +294,7 @@ enum SessionStatus {
   };
 
   bool get hasExitResult => this == completed || this == error;
-  bool get needsCloseConfirmation => this == working || this == approval;
+  bool get needsCloseConfirmation => isLive;
   String get label => name[0].toUpperCase() + name.substring(1);
 
   static SessionStatus parse(Object? value) => values.firstWhere(
@@ -235,9 +314,15 @@ class Session {
     : sid =
           text(data['sid'])?.toLowerCase() ??
           (throw const FormatException('Session id missing.')),
+      kind =
+          SessionKind.values.asNameMap()[data['kind']] ?? SessionKind.managed,
+      activity =
+          SessionActivity.values.asNameMap()[data['activity']] ??
+          SessionActivity.unknown,
       claudeSessionId = text(data['claudeSessionId']),
       cwd = text(data['cwd']),
       title = text(data['title']) ?? folderName(text(data['cwd'])),
+      savedTitle = text(data['savedTitle']),
       group = text(data['group']),
       pinned = data['pinned'] == true,
       status = SessionStatus.parse(data['status']),
@@ -246,6 +331,9 @@ class Session {
       model = text(data['model']),
       usage = jsonObject(data['usage']),
       controller = text(data['controller']),
+      controllerName = text(data['controllerName']),
+      controllerConnectionId = text(data['controllerConnectionId'])
+          ?.toLowerCase(),
       cols = number(data['cols']),
       rows = number(data['rows']),
       exitCode = data['exitCode'] is int ? data['exitCode'] as int : null,
@@ -253,9 +341,14 @@ class Session {
       offset = number(data['offset']);
 
   final String sid;
+  final SessionKind kind;
+  final SessionActivity activity;
   final String? claudeSessionId;
   final String? cwd;
   final String title;
+
+  /// The name that returns later. Only set while [title] is temporary.
+  final String? savedTitle;
   final String? group;
   final bool pinned;
   final SessionStatus status;
@@ -264,6 +357,8 @@ class Session {
   final String? model;
   final Json? usage;
   final String? controller;
+  final String? controllerName;
+  final String? controllerConnectionId;
   final int? cols;
   final int? rows;
   final int? exitCode;
@@ -285,9 +380,14 @@ List<SessionGroup> groupSessions(
   final query = filter.trim().toLowerCase();
   for (final session in sessions) {
     if (query.isNotEmpty &&
-        !<String?>[session.title, session.group, session.cwd]
-            .whereType<String>()
-            .any((value) => value.toLowerCase().contains(query))) {
+        !<String?>[
+          session.title,
+          session.savedTitle,
+          session.group,
+          session.cwd,
+        ].whereType<String>().any(
+          (value) => value.toLowerCase().contains(query),
+        )) {
       continue;
     }
     final group = session.group;

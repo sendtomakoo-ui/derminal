@@ -4,146 +4,351 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
 import 'app_state.dart';
+import 'motion.dart';
 import 'protocol.dart';
+import 'theme_spec.dart';
 
-class DerminalColors {
-  const DerminalColors({
-    required this.dark,
-    required this.ink,
-    required this.deck,
-    required this.rule,
-    required this.paper,
-    required this.muted,
-    required this.signal,
-    required this.good,
-    required this.caution,
-    required this.bad,
-  });
+export 'theme_spec.dart';
 
-  static const night = DerminalColors(
-    dark: true,
-    ink: Color(0xff101317),
-    deck: Color(0xff171c22),
-    rule: Color(0xff303942),
-    paper: Color(0xffe1e9ef),
-    muted: Color(0xffa2afbb),
-    signal: Color(0xff55e5f5),
-    good: Color(0xffa4cfb6),
-    caution: Color(0xffeac080),
-    bad: Color(0xfff4a7a5),
+// Preserve the color vocabulary used by the workspace and terminal widgets.
+typedef DerminalColors = DerminalTheme;
+
+class DerminalTheme extends ThemeExtension<DerminalTheme> {
+  const DerminalTheme(this.spec, {this.desktop = false});
+  final ThemeSpec spec;
+  final bool desktop;
+  static final night = DerminalTheme(ThemeSpec.dark);
+  static final day = DerminalTheme(ThemeSpec.light);
+
+  static DerminalTheme of(BuildContext context) {
+    final theme = Theme.of(context);
+    return theme.extension<DerminalTheme>() ??
+        (theme.brightness == Brightness.dark ? night : day);
+  }
+
+  @override
+  DerminalTheme copyWith({ThemeSpec? spec, bool? desktop}) =>
+      DerminalTheme(spec ?? this.spec, desktop: desktop ?? this.desktop);
+
+  @override
+  DerminalTheme lerp(DerminalTheme? other, double t) =>
+      other == null || t < .5 ? this : other;
+
+  LayoutSpec get layout => spec.layout;
+  double get radius => spec.cornerRadius;
+  // Square and near-square panes use hairlines instead of inset cards.
+  double get paneGutter => radius <= 2 ? 0 : 6;
+  bool get dark => spec.isDark;
+  Color get ink => spec.background;
+  Color get deck => spec.surface;
+  Color get rule => spec.border;
+  Color get paper => spec.onBackground;
+  Color get muted => spec.onSurfaceVariant;
+  Color get signal => spec.primary;
+  Color get good => spec.success;
+  Color get caution => spec.warning;
+  Color get bad => spec.error;
+
+  TerminalStyle get terminalStyle => TerminalStyle(
+    fontFamily: spec.fontFamily == 'System'
+        ? (desktop ? 'Cascadia Mono' : 'monospace')
+        : spec.fontFamily,
+    fontFamilyFallback: [
+      if (desktop) 'Consolas',
+      'monospace',
+      'JetBrains Mono',
+    ],
+    fontSize: spec.fontSize,
+    height: 1.23,
   );
-  static const day = DerminalColors(
-    dark: false,
-    ink: Color(0xfff6f8fa),
-    deck: Color(0xffedf1f4),
-    rule: Color(0xffbfcad2),
-    paper: Color(0xff192735),
-    muted: Color(0xff475b69),
-    signal: Color(0xff006978),
-    good: Color(0xff326844),
-    caution: Color(0xff815200),
-    bad: Color(0xffa62e36),
-  );
-
-  static DerminalColors of(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark ? night : day;
-
-  final bool dark;
-  final Color ink;
-  final Color deck;
-  final Color rule;
-  final Color paper;
-  final Color muted;
-  final Color signal;
-  final Color good;
-  final Color caution;
-  final Color bad;
 
   TerminalTheme get terminal => TerminalTheme(
-    cursor: signal,
-    selection: signal.withValues(alpha: 0.30),
-    foreground: paper,
-    background: ink,
-    black: ink,
-    white: paper,
-    red: bad,
-    green: good,
-    yellow: caution,
-    blue: dark ? const Color(0xffa7bcfd) : const Color(0xff324c9e),
-    magenta: dark ? const Color(0xffd5b6e6) : const Color(0xff7b4d88),
-    cyan: signal,
-    brightBlack: muted,
-    brightRed: bad,
-    brightGreen: good,
-    brightYellow: caution,
-    brightBlue: dark ? const Color(0xffbfd0ff) : const Color(0xff2b4899),
-    brightMagenta: dark ? const Color(0xffe3c7f2) : const Color(0xff784687),
-    brightCyan: signal,
-    brightWhite: paper,
-    searchHitBackground: caution.withValues(alpha: .22),
+    cursor: spec.cursor,
+    selection: spec.selection,
+    foreground: spec.foreground,
+    background: spec.terminalBackground,
+    black: spec.ansi[0],
+    red: spec.ansi[1],
+    green: spec.ansi[2],
+    yellow: spec.ansi[3],
+    blue: spec.ansi[4],
+    magenta: spec.ansi[5],
+    cyan: spec.ansi[6],
+    white: spec.ansi[7],
+    brightBlack: spec.ansi[8],
+    brightRed: spec.ansi[9],
+    brightGreen: spec.ansi[10],
+    brightYellow: spec.ansi[11],
+    brightBlue: spec.ansi[12],
+    brightMagenta: spec.ansi[13],
+    brightCyan: spec.ansi[14],
+    brightWhite: spec.ansi[15],
+    searchHitBackground: caution.withValues(alpha: .24),
     searchHitBackgroundCurrent: signal,
-    searchHitForeground: ink,
+    searchHitForeground: spec.onPrimary,
   );
 }
 
-ThemeData derminalTheme({required bool dark, bool desktop = false}) {
-  final c = dark ? DerminalColors.night : DerminalColors.day;
-  final brightness = dark ? Brightness.dark : Brightness.light;
+ThemeData derminalTheme({
+  ThemeSpec? spec,
+  bool dark = true,
+  bool desktop = false,
+}) {
+  final s = spec ?? (dark ? ThemeSpec.dark : ThemeSpec.light);
+  final c = DerminalTheme(s, desktop: desktop);
+  final brightness = s.isDark ? Brightness.dark : Brightness.light;
+  final selected = Color.alphaBlend(
+    s.primary.withValues(alpha: .15),
+    s.surface,
+  );
   final scheme =
       ColorScheme.fromSeed(
-        seedColor: c.signal,
+        seedColor: s.primary,
         brightness: brightness,
       ).copyWith(
-        primary: c.signal,
-        onPrimary: c.ink,
-        surface: c.ink,
-        onSurface: c.paper,
-        onSurfaceVariant: c.muted,
-        surfaceContainer: c.deck,
-        surfaceContainerHigh: c.deck,
-        outline: c.rule,
-        outlineVariant: c.rule,
-        error: c.bad,
+        primary: s.primary,
+        onPrimary: s.onPrimary,
+        primaryContainer: selected,
+        onPrimaryContainer: s.onSurface,
+        secondary: s.primary,
+        onSecondary: s.onPrimary,
+        secondaryContainer: selected,
+        onSecondaryContainer: s.onSurface,
+        tertiary: s.success,
+        onTertiary: s.onSuccess,
+        surface: s.background,
+        onSurface: s.onSurface,
+        onSurfaceVariant: s.onSurfaceVariant,
+        surfaceContainerLowest: s.background,
+        surfaceContainerLow: s.surface,
+        surfaceContainer: s.surface,
+        surfaceContainerHigh: s.surfaceVariant,
+        surfaceContainerHighest: s.surfaceVariant,
+        surfaceTint: Colors.transparent,
+        outline: s.border,
+        outlineVariant: s.border,
+        error: s.error,
+        onError: s.onError,
+        errorContainer: Color.alphaBlend(
+          s.error.withValues(alpha: .15),
+          s.surface,
+        ),
+        onErrorContainer: s.onSurface,
+        inverseSurface: s.onSurface,
+        onInverseSurface: s.surface,
+        inversePrimary: s.onPrimary,
       );
+  final radius = BorderRadius.circular(s.cornerRadius);
+  final shape = RoundedRectangleBorder(borderRadius: radius);
+  final outlined = shape.copyWith(side: BorderSide(color: s.border));
   final border = OutlineInputBorder(
-    borderSide: BorderSide(color: c.rule),
-    borderRadius: BorderRadius.circular(5),
+    borderSide: BorderSide(color: s.border),
+    borderRadius: radius,
   );
+  final shadow = Colors.black.withValues(alpha: .25);
+  final menu = MenuStyle(
+    elevation: const WidgetStatePropertyAll(6),
+    shadowColor: WidgetStatePropertyAll(shadow),
+    backgroundColor: WidgetStatePropertyAll(s.surface),
+    surfaceTintColor: const WidgetStatePropertyAll(Colors.transparent),
+    shape: WidgetStatePropertyAll(outlined),
+  );
+  final density = switch (s.layout.density) {
+    LayoutDensity.compact => VisualDensity.compact,
+    LayoutDensity.comfortable =>
+      desktop ? VisualDensity.comfortable : VisualDensity.standard,
+    LayoutDensity.spacious => const VisualDensity(horizontal: 1, vertical: 1),
+  };
   return ThemeData(
     useMaterial3: true,
+    extensions: [c],
     colorScheme: scheme,
     fontFamily: desktop ? 'Segoe UI' : null,
-    scaffoldBackgroundColor: c.ink,
-    dividerColor: c.rule,
-    visualDensity: desktop ? VisualDensity.compact : VisualDensity.standard,
-    appBarTheme: AppBarTheme(
-      backgroundColor: c.deck,
-      foregroundColor: c.paper,
+    scaffoldBackgroundColor: s.background,
+    canvasColor: s.surface,
+    dividerColor: s.border,
+    visualDensity: density,
+    appBarTheme: AppBarThemeData(
+      backgroundColor: s.surface,
+      foregroundColor: s.onSurface,
       elevation: 0,
       scrolledUnderElevation: 0,
       titleTextStyle: TextStyle(
-        color: c.paper,
+        fontFamily: desktop ? 'Segoe UI' : 'Roboto',
+        color: s.onSurface,
         fontSize: 17,
         fontWeight: FontWeight.w600,
       ),
     ),
-    dividerTheme: DividerThemeData(color: c.rule, thickness: 1, space: 1),
-    inputDecorationTheme: InputDecorationThemeData(
-      filled: true,
-      fillColor: c.ink,
-      isDense: true,
-      border: border,
-      enabledBorder: border,
-      focusedBorder: border.copyWith(borderSide: BorderSide(color: c.signal)),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: s.surface,
+      indicatorColor: selected,
+      labelTextStyle: WidgetStatePropertyAll(
+        TextStyle(color: s.onSurface, fontSize: 12),
+      ),
     ),
-    textSelectionTheme: TextSelectionThemeData(
-      cursorColor: c.signal,
-      selectionColor: c.signal.withValues(alpha: .28),
-      selectionHandleColor: c.signal,
+    navigationRailTheme: NavigationRailThemeData(
+      backgroundColor: s.surface,
+      indicatorColor: selected,
+    ),
+    drawerTheme: DrawerThemeData(backgroundColor: s.surface),
+    navigationDrawerTheme: NavigationDrawerThemeData(
+      backgroundColor: s.surface,
+      indicatorColor: selected,
+    ),
+    bottomNavigationBarTheme: BottomNavigationBarThemeData(
+      backgroundColor: s.surface,
+      selectedItemColor: s.primary,
+      unselectedItemColor: s.onSurfaceVariant,
+    ),
+    tabBarTheme: TabBarThemeData(
+      labelColor: s.primary,
+      unselectedLabelColor: s.onSurfaceVariant,
+      indicatorColor: s.primary,
+    ),
+    cardTheme: CardThemeData(color: s.surface, shape: outlined, elevation: 0),
+    menuTheme: MenuThemeData(style: menu),
+    menuBarTheme: MenuBarThemeData(style: menu),
+    dropdownMenuTheme: DropdownMenuThemeData(menuStyle: menu),
+    popupMenuTheme: PopupMenuThemeData(
+      elevation: 6,
+      shadowColor: shadow,
+      color: s.surface,
+      shape: outlined,
+      surfaceTintColor: Colors.transparent,
+    ),
+    dialogTheme: DialogThemeData(
+      elevation: 6,
+      shadowColor: shadow,
+      backgroundColor: s.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: outlined,
+    ),
+    bottomSheetTheme: BottomSheetThemeData(
+      backgroundColor: s.surface,
+      modalBackgroundColor: s.surface,
+      surfaceTintColor: Colors.transparent,
+      dragHandleColor: s.onSurfaceVariant,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(s.cornerRadius),
+        ),
+      ),
+    ),
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: s.surfaceVariant,
+      contentTextStyle: TextStyle(color: s.onSurfaceVariant),
+      actionTextColor: s.primary,
+      closeIconColor: s.onSurfaceVariant,
+      shape: outlined,
+      behavior: SnackBarBehavior.floating,
     ),
     tooltipTheme: TooltipThemeData(
       waitDuration: const Duration(milliseconds: 475),
+      decoration: BoxDecoration(
+        color: s.surfaceVariant,
+        border: Border.all(color: s.border),
+        borderRadius: radius,
+      ),
+      textStyle: TextStyle(color: s.onSurfaceVariant, fontSize: 13),
+    ),
+    chipTheme: ChipThemeData(
+      backgroundColor: s.surfaceVariant,
+      selectedColor: selected,
+      shape: shape,
+      labelStyle: TextStyle(color: s.onSurfaceVariant),
+      side: BorderSide(color: s.border),
+      checkmarkColor: s.primary,
+    ),
+    scrollbarTheme: ScrollbarThemeData(
+      thumbColor: WidgetStateProperty.resolveWith(
+        (states) =>
+            states.contains(WidgetState.dragged) ||
+                states.contains(WidgetState.hovered)
+            ? s.primary
+            : s.onSurfaceVariant.withValues(alpha: .55),
+      ),
+      trackColor: WidgetStatePropertyAll(s.surface),
+      radius: Radius.circular(s.cornerRadius),
+    ),
+    iconButtonTheme: const IconButtonThemeData(
+      style: ButtonStyle(backgroundBuilder: _pressFeedback),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        shape: shape,
+        backgroundBuilder: _pressFeedback,
+      ),
+    ),
+    dividerTheme: DividerThemeData(color: s.border, thickness: 1, space: 1),
+    inputDecorationTheme: InputDecorationThemeData(
+      filled: true,
+      fillColor: s.background,
+      isDense: true,
+      border: border,
+      enabledBorder: border,
+      focusedBorder: border.copyWith(borderSide: BorderSide(color: s.primary)),
+      errorBorder: border.copyWith(borderSide: BorderSide(color: s.error)),
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: s.layout.spacing,
+      ),
+    ),
+    textSelectionTheme: TextSelectionThemeData(
+      cursorColor: s.primary,
+      selectionColor: s.primary.withValues(alpha: .28),
+      selectionHandleColor: s.primary,
+    ),
+  );
+}
+
+// Scale the foreground only: the native ink, semantics and hit box stay put.
+Widget _pressFeedback(
+  BuildContext context,
+  Set<WidgetState> states,
+  Widget? child,
+) =>
+    _PressFeedback(pressed: states.contains(WidgetState.pressed), child: child);
+
+class _PressFeedback extends StatefulWidget {
+  const _PressFeedback({required this.pressed, required this.child});
+  final bool pressed;
+  final Widget? child;
+
+  @override
+  State<_PressFeedback> createState() => _PressFeedbackState();
+}
+
+class _PressFeedbackState extends State<_PressFeedback> {
+  // Material also synthesizes a pressed state for Enter and Space. Only a
+  // real pointer should shrink the content. Material drives the rebuilds.
+  bool _pointer = false;
+
+  @override
+  Widget build(BuildContext context) => Listener(
+    behavior: HitTestBehavior.translucent,
+    onPointerDown: (_) => _pointer = true,
+    onPointerUp: (_) => _pointer = false,
+    onPointerCancel: (_) => _pointer = false,
+    child: AnimatedScale(
+      scale: !Motion.reduced(context) && _pointer && widget.pressed
+          ? Motion.pressScale
+          : 1,
+      duration: Motion.press,
+      curve: Motion.out,
+      child: widget.child,
     ),
   );
 }
@@ -175,12 +380,15 @@ class Mark extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(painter: const _MarkPainter(), size: Size.square(size));
+  Widget build(BuildContext context) => CustomPaint(
+    painter: _MarkPainter(DerminalTheme.of(context)),
+    size: Size.square(size),
+  );
 }
 
 class _MarkPainter extends CustomPainter {
-  const _MarkPainter();
+  const _MarkPainter(this.colors);
+  final DerminalTheme colors;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -188,7 +396,7 @@ class _MarkPainter extends CustomPainter {
     canvas.scale(size.width / 108, size.height / 108);
     canvas.drawRRect(
       RRect.fromLTRBR(4, 4, 104, 104, const Radius.circular(19)),
-      Paint()..color = DerminalColors.night.ink,
+      Paint()..color = colors.ink,
     );
     final outline = Path()
       ..moveTo(28, 31)
@@ -201,7 +409,7 @@ class _MarkPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 7
-        ..color = DerminalColors.night.paper,
+        ..color = colors.paper,
     );
     final prompt = Path()
       ..moveTo(30, 45)
@@ -214,13 +422,13 @@ class _MarkPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 6
-        ..color = DerminalColors.night.signal,
+        ..color = colors.signal,
     );
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_MarkPainter oldDelegate) => false;
+  bool shouldRepaint(_MarkPainter oldDelegate) => oldDelegate.colors != colors;
 }
 
 class ToolButton extends StatelessWidget {
@@ -248,7 +456,9 @@ class ToolButton extends StatelessWidget {
             padding: const EdgeInsets.all(6),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(4),
+              borderRadius: BorderRadius.circular(
+                DerminalTheme.of(context).radius,
+              ),
             ),
           )
         : null,
@@ -257,6 +467,50 @@ class ToolButton extends StatelessWidget {
     onPressed: onPressed,
     icon: Icon(icon),
   );
+}
+
+// Only mounted, visible working dots subscribe. All dots share one 12 Hz timer.
+final _workingPulse = _WorkingPulse();
+
+class _WorkingPulse extends ValueNotifier<double> with WidgetsBindingObserver {
+  _WorkingPulse() : super(1);
+  Timer? _timer;
+
+  @override
+  void addListener(VoidCallback listener) {
+    final first = !hasListeners;
+    super.addListener(listener);
+    if (first) {
+      WidgetsBinding.instance.addObserver(this);
+      _update(WidgetsBinding.instance.lifecycleState);
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    if (!hasListeners) {
+      WidgetsBinding.instance.removeObserver(this);
+      _update(null);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _update(state);
+
+  void _update(AppLifecycleState? state) {
+    if (!hasListeners ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    _timer ??= Timer.periodic(const Duration(milliseconds: 83), (timer) {
+      value = .4 + ((timer.tick % 16) - 8).abs() * .075;
+    });
+  }
 }
 
 class StatusPill extends StatelessWidget {
@@ -273,10 +527,17 @@ class StatusPill extends StatelessWidget {
       SessionStatus.error => c.bad,
       _ => c.muted,
     };
+    final dot = DecoratedBox(
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+    final pulse =
+        status == SessionStatus.working &&
+        !Motion.reduced(context) &&
+        TickerMode.valuesOf(context).enabled;
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: color.withValues(alpha: .35)),
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(c.radius),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -285,20 +546,14 @@ class StatusPill extends StatelessWidget {
           children: [
             SizedBox.square(
               dimension: 7,
-              child:
-                  status == SessionStatus.working &&
-                      !MediaQuery.disableAnimationsOf(context)
-                  ? CircularProgressIndicator(
-                      strokeWidth: 1.4,
-                      color: color,
-                      constraints: const BoxConstraints(),
+              child: pulse
+                  ? ValueListenableBuilder<double>(
+                      valueListenable: _workingPulse,
+                      child: dot,
+                      builder: (_, level, child) =>
+                          Opacity(opacity: level, child: child),
                     )
-                  : DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
+                  : dot,
             ),
             const SizedBox(width: 5),
             Text(
@@ -363,10 +618,13 @@ class _LinkReadoutState extends State<LinkReadout> {
             color: app.online ? c.good : c.muted,
           ),
           const SizedBox(width: 5),
-          Text(
-            label,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: c.muted),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: c.muted),
+            ),
           ),
         ],
       ),

@@ -15,7 +15,7 @@ internal static partial class ClaudeCommand
                 continue;
             }
 
-            foreach (string name in new[] { "claude.exe", "claude.cmd" })
+            foreach (string name in new[] { "claude.exe", "claude.cmd", "claude.bat" })
             {
                 string file = Path.Combine(path, name);
                 if (File.Exists(file))
@@ -28,10 +28,13 @@ internal static partial class ClaudeCommand
         return null;
     }
 
+    public static bool IsScript(string? cli) => cli is not null &&
+        (cli.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || cli.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+
     public static (string Executable, string CommandLine) Arguments(string claude, Guid id, bool resume, string settings)
     {
         string args = $"{(resume ? "--resume" : "--session-id")} {id:D} --settings \"{settings}\"";
-        if (!claude.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+        if (!IsScript(claude))
         {
             return (claude, $"\"{claude}\" {args}");
         }
@@ -46,19 +49,56 @@ internal static partial class ClaudeCommand
         return (cmd, $"\"{cmd}\" /d /s /v:off /c \"\"{claude}\" {args}\"");
     }
 
-    public static byte[] HookSettings(string hookExecutable)
+    public static (string Executable, string CommandLine) PowerShellArguments(string? claude, string? settings = null, Guid? resume = null)
     {
-        string quoted = "'" + hookExecutable.Replace('\\', '/').Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
-        var hooks = new Dictionary<string, object>(StringComparer.Ordinal);
-        foreach (string @event in new[] { "SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd" })
+        string shell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        string args = resume is Guid id ? $" --resume {id:D}" : string.Empty;
+        string launch = "claude" + args;
+        if (claude is not null)
         {
-            hooks[@event] = new[] { new { hooks = new[] { new { type = "command", command = quoted, async = true, timeout = 2 } } } };
+            string run = "& " + Literal(claude) + (settings is null ? string.Empty : " --settings " + Literal(settings));
+            // Leave profile customizations intact. In that case only our first launch gets hooks.
+            launch = $"if ((Test-Path Function:claude) -or (Test-Path Alias:claude)) {{ {run}{args} }} else {{ " +
+                $"function global:claude {{ if ($MyInvocation.ExpectingInput) {{ $input | {run} @args }} else {{ {run} @args }}; " +
+                $"$global:LASTEXITCODE = $LASTEXITCODE }}; claude{args} }}";
+        }
+
+        return (shell, $"\"{shell}\" -NoLogo -NoExit -Command \"{launch}\"");
+    }
+
+    private static string Literal(string path)
+    {
+        // PowerShell also treats smart quotes as single-quote delimiters.
+        foreach (char quote in new[] { '\'', '‘', '’', '‚', '‛' })
+        {
+            path = path.Replace(quote.ToString(), new string(quote, 2), StringComparison.Ordinal);
+        }
+
+        return $"'{path}'";
+    }
+
+    public static byte[] HookSettings(string hookExecutable, Version? version = null)
+    {
+        bool modern = version >= new Version(2, 1, 335);
+        string command = modern ? hookExecutable : "'" + hookExecutable.Replace('\\', '/').Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
+        string[]? args = modern ? [] : null;
+        string[] events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd"];
+        if (modern)
+        {
+            events = [.. events, "PostToolUseFailure", "PermissionRequest", "StopFailure", "Interrupt"];
+        }
+
+        var hooks = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (string name in events)
+        {
+            var hook = new { type = "command", command, args, async = name is not ("Interrupt" or "SessionEnd"), timeout = 2 };
+            hooks[name] = new[] { new { hooks = new[] { hook } } };
         }
 
         return JsonSerializer.SerializeToUtf8Bytes(new { hooks }, WireJson.Options);
     }
 
-    public static unsafe string EnvironmentBlock(Guid sid, int hookPort, byte[] hookToken)
+    public static unsafe string EnvironmentBlock(Guid sid = default, int hookPort = 0, byte[]? hookToken = null, string? claude = null)
     {
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         char* block = GetEnvironmentStrings();
@@ -86,9 +126,25 @@ internal static partial class ClaudeCommand
             FreeEnvironmentStrings(block);
         }
 
-        env["DERMINAL_SID"] = sid.ToString("D");
-        env["DERMINAL_HOOK_PORT"] = hookPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        env["DERMINAL_HOOK_TOKEN"] = System.Text.Encoding.ASCII.GetString(hookToken);
+        // npm shims can invoke node by name. Leave native launches' inherited policy alone.
+        if (IsScript(claude))
+        {
+            env["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+
+        if (hookToken is null)
+        {
+            env.Remove("DERMINAL_SID");
+            env.Remove("DERMINAL_HOOK_PORT");
+            env.Remove("DERMINAL_HOOK_TOKEN");
+        }
+        else
+        {
+            env["DERMINAL_SID"] = sid.ToString("D");
+            env["DERMINAL_HOOK_PORT"] = hookPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            env["DERMINAL_HOOK_TOKEN"] = System.Text.Encoding.ASCII.GetString(hookToken);
+        }
+
         return string.Join('\0', env.Select(static item => $"{item.Key}={item.Value}")) + "\0\0";
     }
 

@@ -11,7 +11,7 @@ using Microsoft.AspNetCore.Builder;
 
 namespace Derminal.Host.Tests;
 
-public sealed class WssIntegrationTests
+public sealed partial class WssIntegrationTests
 {
     [Fact]
     public async Task PinnedWssEnforcesPairingExpiryHmacThrottleAndRevocation()
@@ -146,6 +146,30 @@ public sealed class WssIntegrationTests
     }
 
     [Fact]
+    public async Task InputChecksDecodedUtf8BytesAndRejectsBrokenTextWithoutDisconnecting()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var peer = await host.DesktopAsync();
+        // A missing session distinguishes requests that passed validation without writing to a shell.
+        Guid sid = Guid.NewGuid();
+        foreach (string data in new[] { new string('\v', 65536), new string('é', 32768) })
+        {
+            await peer.SendAsync(new { t = "input", sid, id = Guid.NewGuid(), data });
+            Assert.Equal("not_running", (await peer.ExpectAsync("nack")).Text("reason"));
+            await peer.SendAsync(new { t = "input", sid, id = Guid.NewGuid(), data = data + "x" });
+            Assert.Equal("input_too_large", (await peer.ExpectAsync("nack")).Text("reason"));
+        }
+
+        Guid id = Guid.NewGuid();
+        await peer.SendTextAsync($$"""{"t":"input","sid":"{{sid}}","id":"{{id}}","data":"\ud800"}""");
+        var rejected = await peer.ExpectAsync("nack");
+        Assert.Equal(id, rejected.Field("id").GetGuid());
+        Assert.Equal("invalid_request", rejected.Text("reason"));
+        await peer.SendAsync(new { t = "ping", ts = 7 });
+        Assert.Equal(7, (await peer.ExpectAsync("pong")).Field("ts").GetInt32());
+    }
+
+    [Fact]
     public async Task LocalClientsCanDistinguishTheirSocketControlLeases()
     {
         await using var host = await TestHost.StartAsync(CmdReader);
@@ -237,6 +261,320 @@ public sealed class WssIntegrationTests
         Assert.Equal("not_running", (await desktop.ExpectAsync("nack")).Text("reason"));
     }
 
+    [Fact]
+    public async Task PowerShellClaudeUsesHomeAndPublishesActivityAndAccountChangesOverWss()
+    {
+        await using var host = await TestHost.StartAsync(directory =>
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), Path.Combine(directory, "claude.exe"));
+            string shim = Path.Combine(directory, "shell.cmd");
+            File.WriteAllText(shim, "@\"%~dp0claude.exe\" /d /q /c \"set /p reply= <CONIN$\"\r\n");
+            return ClaudeCommand.PowerShellArguments(shim);
+        });
+        using var desktop = await host.DesktopAsync();
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        await desktop.SendAsync(new { t = "settings_set", approvedDirs = new[] { home } });
+        await desktop.ExpectAsync("settings");
+        using var phone = await host.AuthenticateAsync(await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: false));
+        await phone.SendAsync(new { t = "create", mode = "powershellClaude", id = "shell", title = "console", group = "test" });
+        var item = (await phone.ExpectAsync("session_update")).Field("item");
+        Assert.Equal("powershell", item.Text("kind"));
+        Assert.Equal("unknown", item.Text("activity"));
+        Assert.Equal(JsonValueKind.Null, item.Field("claudeSessionId").ValueKind);
+        Assert.Equal(ApprovedDirectory.Resolve(home), item.Text("cwd"));
+        Assert.Equal("console", item.Text("title"));
+        Assert.Equal("test", item.Text("group"));
+        Guid sid = item.Field("sid").GetGuid();
+        Assert.Equal(sid, (await phone.ExpectAsync("created", msg => msg.Text("id") == "shell")).Field("sid").GetGuid());
+        await phone.ExpectAsync("session_update", msg => msg.Field("item").Text("activity") == "claude");
+        host.StartAccountMonitor("""{"loggedIn":false}""");
+        AssertAccount(await phone.ExpectAsync("host_status"), "loggedOut", null);
+        host.SetAccountResult("""{"loggedIn":true,"authMethod":"claude.ai","email":"ignored"}""");
+        await phone.SendAsync(new { t = "input", sid, id = Guid.NewGuid(), data = "done\r" });
+        var prompt = await phone.ExpectAsync("session_update", msg => msg.Field("item").Text("activity") == "powershell");
+        Assert.Equal(sid, prompt.Field("item").Field("sid").GetGuid());
+        AssertAccount(await phone.ExpectAsync("host_status").WaitAsync(TimeSpan.FromSeconds(8)), "loggedIn", "account");
+        await phone.SendAsync(new { t = "close", sid, force = true });
+        Assert.Equal(sid, (await phone.ExpectAsync("session_removed")).Field("sid").GetGuid());
+    }
+
+    [Fact]
+    public async Task PowerShellCreateRejectsMixedLaunchParametersAndReadOnlyClients()
+    {
+        await using var host = await TestHost.StartAsync(CmdReader);
+        using var desktop = await host.DesktopAsync();
+        using var phone = await host.AuthenticateAsync(await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: true));
+        const string mode = "powershellClaude";
+        const string id = "conflict";
+        foreach (object request in new object[]
+        {
+            new { t = "create", mode, id, cwd = host.DirectoryPath },
+            new { t = "create", mode, id, resume = true },
+            new { t = "create", mode, id, claudeSessionId = Guid.NewGuid() },
+            new { t = "resume", mode, id, cwd = host.DirectoryPath },
+            new { t = "resume", mode, id, claudeSessionId = Guid.NewGuid() },
+        })
+        {
+            await phone.SendAsync(request);
+            var error = await phone.ExpectAsync("error");
+            Assert.Equal("invalid_request", error.Text("reason"));
+            Assert.Equal(id, error.Text("id"));
+        }
+
+        await phone.SendAsync(new { t = "create", mode, id });
+        Assert.Equal("read_only", (await phone.ExpectAsync("error")).Text("reason"));
+    }
+
+    [Fact]
+    public async Task SnapshotsPageByEncodedBytesBeforeUpdatesAndTruncateForLegacyPeers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var ids = Enumerable.Range(0, 200).Select(_ => Guid.NewGuid()).ToArray();
+        await using var host = await TestHost.StartAsync(seed: store =>
+        {
+            string path = new('é', 4000); // Escaped JSON exceeds four MiB across these sessions.
+            for (int i = 0; i < ids.Length; i++)
+            {
+                store.Save(new SessionItem(ids[i], null, "original", path, "", false, "powershell", "completed",
+                    now, now.AddSeconds(-i), 0, null, null, null, 120, 30, 0));
+            }
+        });
+        using var desktop = await host.DesktopAsync();
+        var paired = await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: false);
+        using var paged = await host.AuthenticateAsync(paired, ["snapshot_pages"]);
+        using var legacy = await host.AuthenticateAsync(paired);
+        foreach (var auth in new[] { desktop.Auth, paged.Auth, legacy.Auth })
+        {
+            var capabilities = auth.Field("capabilities");
+            Assert.Equal(JsonValueKind.Array, capabilities.ValueKind);
+            Assert.Subset(capabilities.EnumerateArray().Select(c => c.GetString()).ToHashSet(StringComparer.Ordinal),
+                new HashSet<string?>(["powershell_claude", "session_activity", "claude_account", "snapshot_pages", "theme_sync"], StringComparer.Ordinal));
+        }
+
+        // Queue another snapshot and a change before draining either socket.
+        await paged.SendAsync(new { t = "list" });
+        await paged.SendAsync(new { t = "rename", sid = ids[0], value = "after" });
+        await ReadPagesAsync();
+        await paged.NextAsync("host_status");
+        await ReadPagesAsync();
+        Assert.Equal("after", (await paged.NextAsync("session_update")).Field("item").Text("title"));
+        var single = await legacy.NextAsync("sessions");
+        Assert.Equal(JsonValueKind.Undefined, single.Field("more").ValueKind);
+        int count = single.Field("items").GetArrayLength();
+        Assert.InRange(count, 1, ids.Length - 1);
+        Assert.Equal(ids.Take(count), single.Field("items").EnumerateArray().Select(item => item.Field("sid").GetGuid()));
+        await legacy.NextAsync("host_status");
+        Assert.Equal("after", (await legacy.NextAsync("session_update")).Field("item").Text("title"));
+        await legacy.SendAsync(new { t = "list" });
+        await legacy.SendAsync(new { t = "ping", ts = 1 });
+        Assert.Equal("after", (await legacy.NextAsync("sessions")).Field("items")[0].Text("title"));
+        await legacy.NextAsync("pong");
+        Assert.Contains("sessions_truncated", File.ReadAllText(Path.Combine(host.DirectoryPath, "host.log")), StringComparison.Ordinal);
+
+        async Task ReadPagesAsync()
+        {
+            var seen = new List<Guid>();
+            int pages = 0;
+            do
+            {
+                var page = await paged.NextAsync("sessions");
+                pages++;
+                Assert.NotEmpty(page.Field("items").EnumerateArray());
+                foreach (var item in page.Field("items").EnumerateArray())
+                {
+                    Assert.Equal("original", item.Text("title"));
+                    Assert.Equal("unknown", item.Text("activity"));
+                    seen.Add(item.Field("sid").GetGuid());
+                }
+
+                if (seen.Count >= ids.Length)
+                {
+                    Assert.NotEqual(JsonValueKind.True, page.Field("more").ValueKind);
+                    break;
+                }
+
+                Assert.Equal(JsonValueKind.True, page.Field("more").ValueKind);
+            }
+            while (true);
+            Assert.True(pages >= 3);
+            Assert.Equal(ids, seen);
+        }
+    }
+
+    [Fact]
+    public async Task ThemeWireCarriesNestedObjectsWithoutDoubleEncodingOrEcho()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var sender = await host.DesktopAsync();
+        using var receiver = await host.DesktopAsync();
+        await sender.SendAsync(new { t = "theme_set", json = new { fontSize = 17, layout = new { radius = 6 } } });
+        await sender.SendAsync(new { t = "ping", ts = 2 });
+        await sender.NextAsync("pong");
+        var theme = (await receiver.NextAsync("theme")).Field("json");
+        Assert.Equal(JsonValueKind.Object, theme.ValueKind);
+        Assert.Equal(6, theme.Field("layout").Field("radius").GetInt32());
+        await sender.SendAsync(new { t = "theme_get" });
+        Assert.Equal(17, (await sender.NextAsync("theme")).Field("json").Field("fontSize").GetInt32());
+    }
+
+    [Fact]
+    public async Task ControlDenialsIdentifyOnlyTheFailedRequestAndSession()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        var sid = Guid.NewGuid();
+        var id = Guid.NewGuid();
+        await desktop.SendAsync(new { t = "take_control", sid, id });
+        var error = await desktop.ExpectAsync("error");
+        Assert.Equal("control_denied", error.Text("code"));
+        Assert.Equal(sid, error.Field("sid").GetGuid());
+        Assert.Equal(id, error.Field("id").GetGuid());
+        Assert.Equal("not_running", error.Text("reason"));
+        Assert.Contains("control_denied", desktop.Auth.Field("capabilities").EnumerateArray().Select(c => c.GetString()));
+    }
+
+    [Fact]
+    public async Task SharedThemeRequiresWriteAccessAndBroadcastsOnlyCommittedObjectsToOtherClients()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        var offer = await host.OfferAsync(desktop);
+        using var stranger = await host.OpenPhoneAsync(offer);
+        await stranger.ExpectAsync("hello");
+        await stranger.SendAsync(new { t = "theme_set", json = new { color = "red" } });
+        await stranger.ExpectAsync("auth_fail");
+        var paired = await host.PairAsync(desktop, offer, readOnly: true);
+        using var reader = await host.AuthenticateAsync(paired);
+        await reader.SendAsync(new { t = "theme_get" });
+        Assert.Equal(JsonValueKind.Null, (await reader.ExpectAsync("theme")).Field("json").ValueKind);
+        await reader.SendAsync(new { t = "theme_set", json = new { color = "red" } });
+        Assert.Equal("read_only", (await reader.NextAsync("error")).Text("reason"));
+        await desktop.SendAsync(new { t = "theme_set", json = new { color = "blue" } });
+        Assert.Equal("blue", (await reader.NextAsync("theme")).Field("json").Text("color"));
+        await desktop.SendAsync(new { t = "set_readonly", deviceId = paired.DeviceId, value = false });
+        await reader.NextAsync("auth_ok");
+        await desktop.ExpectAsync("devices", msg => !msg.Field("items")[0].Field("readOnly").GetBoolean());
+        await reader.SendAsync(new { t = "theme_set", json = new { color = "green" } });
+        await reader.SendAsync(new { t = "ping", ts = 1 });
+        await reader.NextAsync("pong");
+        Assert.Equal("green", (await desktop.NextAsync("theme")).Field("json").Text("color"));
+        using var fresh = await host.AuthenticateAsync(paired with { ReadOnly = false });
+        await fresh.SendAsync(new { t = "theme_get" });
+        Assert.Equal("green", (await fresh.ExpectAsync("theme")).Field("json").Text("color"));
+        using var reopened = new HostStore(Path.Combine(host.DirectoryPath, "derminal.db"));
+        Assert.Equal("green", reopened.Theme().Text("color"));
+    }
+
+    [Fact]
+    public async Task ThemeLimitCountsUtf8ObjectBytesAndInvalidWritesPreservePreviousTheme()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        using var phone = await host.AuthenticateAsync(await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: false));
+        string value = new('é', (65536 - 8) / 2);
+        string request = "{\"t\":\"theme_set\",\"json\":{\"x\":\"" + value;
+        await phone.SendTextAsync(request + "\"}}");
+        await phone.SendAsync(new { t = "ping", ts = 1 });
+        await phone.ExpectAsync("pong");
+        Assert.Equal(value, (await desktop.ExpectAsync("theme")).Field("json").Text("x"));
+        await phone.SendTextAsync(request + "a\"}}");
+        Assert.Equal("theme_too_large", (await phone.NextAsync("error")).Text("reason"));
+        foreach (string invalid in new[] { "null", "[]", "42", "\"{}\"", "{\"x\":\"\\ud800\"}" })
+        {
+            await phone.SendTextAsync("{\"t\":\"theme_set\",\"json\":" + invalid + "}");
+            Assert.Equal("invalid_request", (await phone.NextAsync("error")).Text("reason"));
+        }
+
+        await phone.SendAsync(new { t = "theme_get" });
+        Assert.Equal(value, (await phone.NextAsync("theme")).Field("json").Text("x"));
+    }
+
+    [Fact]
+    public async Task AccountStatusCachesResultsProbesOnceAndDoesNotRepeatUnchangedValues()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        var paired = await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: true);
+        using var phone = await host.AuthenticateAsync(paired);
+        await phone.SendAsync(new { t = "ping", ts = 1 });
+        await phone.NextAsync("sessions");
+        AssertAccount(await phone.NextAsync("host_status"), "unknown", null);
+        await phone.NextAsync("pong");
+        host.StartAccountMonitor("""{"loggedIn":true,"authMethod":"api_key","extra":"ignored"}""");
+        await host.AccountCheckedAsync();
+        AssertAccount(await phone.NextAsync("host_status"), "loggedIn", "apiKey");
+        host.Clock.Advance(TimeSpan.FromSeconds(9));
+        using var another = await host.AuthenticateAsync(paired);
+        AssertAccount(await another.ExpectAsync("host_status"), "loggedIn", "apiKey");
+        host.Clock.Advance(TimeSpan.FromSeconds(1));
+        await host.AccountCheckedAsync();
+        await phone.SendAsync(new { t = "ping", ts = 2 });
+        await phone.NextAsync("pong");
+        host.SetAccountResult("not JSON");
+        host.Clock.Advance(TimeSpan.FromSeconds(10));
+        await host.AccountCheckedAsync();
+        AssertAccount(await phone.NextAsync("host_status"), "unknown", null);
+        Assert.Equal<string>(["help", "status", "status", "status"], File.ReadAllLines(Path.Combine(host.DirectoryPath, "calls.txt")));
+    }
+
+    [Theory]
+    [InlineData(false, "unknown", null)]
+    [InlineData(true, "loggedIn", "apiKey")]
+    public async Task UnsupportedAuthStatusFallsBackToKeyPresenceOnly(bool keyPresent, string state, string? method)
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        var paired = await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: true);
+        Assert.Equal(JsonValueKind.Array, desktop.Auth.Field("capabilities").ValueKind);
+        host.StartAccountMonitor("unsupported", keyPresent);
+        await host.AccountCheckedAsync();
+        using var phone = await host.AuthenticateAsync(paired);
+        AssertAccount(await phone.ExpectAsync("host_status"), state, method);
+        Assert.Equal("help", Assert.Single(File.ReadAllLines(Path.Combine(host.DirectoryPath, "calls.txt"))));
+        string log = File.ReadAllText(Path.Combine(host.DirectoryPath, "host.log"));
+        Assert.Contains(Path.Combine(host.DirectoryPath, "fake claude.cmd"), log, StringComparison.Ordinal);
+        Assert.DoesNotContain("auth status", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HangingAuthCommandIsKilledWhileWssStaysResponsive()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var desktop = await host.DesktopAsync();
+        using var phone = await host.AuthenticateAsync(await host.PairAsync(desktop, await host.OfferAsync(desktop), readOnly: true));
+        await phone.SendAsync(new { t = "ping", ts = 1 });
+        await phone.NextAsync("sessions");
+        AssertAccount(await phone.NextAsync("host_status"), "unknown", null);
+        await phone.NextAsync("pong");
+        host.StartAccountMonitor("hang");
+        string path = Path.Combine(host.DirectoryPath, "child.pid");
+        while (!File.Exists(path))
+        {
+            await Task.Delay(25, host.Cancellation);
+        }
+
+        int pid = int.Parse(File.ReadAllText(path), CultureInfo.InvariantCulture);
+        using var child = System.Diagnostics.Process.GetProcessById(pid);
+        await phone.SendAsync(new { t = "ping", ts = 2 });
+        await phone.NextAsync("pong").WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(child.HasExited);
+        await host.AccountCheckedAsync();
+        await child.WaitForExitAsync(host.Cancellation).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Contains("claude_auth_timeout", File.ReadAllText(Path.Combine(host.DirectoryPath, "host.log")), StringComparison.Ordinal);
+        await phone.SendAsync(new { t = "ping", ts = 3 });
+        await phone.NextAsync("pong");
+    }
+
+    private static void AssertAccount(JsonElement message, string state, string? method)
+    {
+        var account = message.Field("claudeAccount");
+        Assert.Equal(state, account.Text("state"));
+        Assert.Equal(method, account.Text("method"));
+        Assert.Equal(method is null ? JsonValueKind.Null : JsonValueKind.String, account.Field("method").ValueKind);
+        Assert.Equal<string>(["method", "state"], account.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("ignored", message.GetRawText(), StringComparison.Ordinal);
+    }
+
     private static (string Executable, string CommandLine) CmdReader(string cwd)
     {
         string executable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
@@ -273,12 +611,15 @@ public sealed class WssIntegrationTests
         private readonly TaskCompletionSource _shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly WebApplication _local;
         private Task _remote = Task.CompletedTask;
+        private Task _monitor = Task.CompletedTask;
+        private readonly SemaphoreSlim _checked = new(0);
 
-        private TestHost(Func<string, (string Executable, string CommandLine)>? terminalCommand)
+        private TestHost(Func<string, (string Executable, string CommandLine)>? terminalCommand, Action<HostStore>? seed)
         {
             _store = new(Path.Combine(DirectoryPath, "derminal.db"));
+            seed?.Invoke(_store);
             var log = new HostLog(DirectoryPath);
-            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath));
+            _sessions = new(_store, log, terminalCommand?.Invoke(DirectoryPath), new ClaudeDiscovery(DirectoryPath));
             string certPath = Path.Combine(DirectoryPath, "cert.pfx.dpapi");
             using var generated = HostFiles.LoadCertificate(certPath);
             _certificate = HostFiles.LoadCertificate(certPath);
@@ -289,14 +630,16 @@ public sealed class WssIntegrationTests
             _local = _server.Local();
         }
 
+        public SessionManager Sessions => _sessions;
         public TestClock Clock { get; } = new();
         public string DirectoryPath => _directory.FullName;
         public CancellationToken Cancellation => _lifetime.Token;
         public Task ShutdownRequested => _shutdown.Task;
 
-        public static async Task<TestHost> StartAsync(Func<string, (string Executable, string CommandLine)>? terminalCommand = null)
+        public static async Task<TestHost> StartAsync(Func<string, (string Executable, string CommandLine)>? terminalCommand = null,
+            Action<HostStore>? seed = null)
         {
-            var host = new TestHost(terminalCommand);
+            var host = new TestHost(terminalCommand, seed);
             try
             {
                 await host._local.StartAsync(host.Cancellation);
@@ -310,11 +653,12 @@ public sealed class WssIntegrationTests
             }
         }
 
+        public Uri LocalUri => new UriBuilder(_local.Urls.Single()) { Scheme = "ws", Path = "/v1" }.Uri;
+
         public async Task<TestPeer> DesktopAsync()
         {
             var desktop = TestPeer.Create(Cancellation);
-            var localUri = new UriBuilder(_local.Urls.Single()) { Scheme = "ws", Path = "/v1" }.Uri;
-            await desktop.ConnectAsync(localUri);
+            await desktop.ConnectAsync(LocalUri);
             await desktop.SendAsync(new { t = "local_auth", token = Encoding.ASCII.GetString(_token) });
             desktop.Auth = await desktop.ExpectAsync("auth_ok");
             Assert.Equal("local", desktop.Auth.Text("deviceId"));
@@ -375,13 +719,55 @@ public sealed class WssIntegrationTests
             }
         }
 
-        public async Task<TestPeer> AuthenticateAsync(Paired paired)
+        public void SetAccountResult(string text) => File.WriteAllText(Path.Combine(DirectoryPath, "status.json"), text);
+
+        public Task AccountCheckedAsync() => _checked.WaitAsync(Cancellation).WaitAsync(TimeSpan.FromSeconds(10));
+
+        public void StartAccountMonitor(string result, bool keyPresent = false)
+        {
+            SetAccountResult(result);
+            string cli = Path.Combine(DirectoryPath, "fake claude.cmd");
+            File.WriteAllText(cli, """
+                @echo off
+                if not "%~1 %~2"=="auth status" exit /b 2
+                if "%~3"=="--help" goto help
+                if not "%~3"=="--json" exit /b 3
+                echo status>>"%~dp0calls.txt"
+                set /p result=<"%~dp0status.json"
+                if "%result%"=="hang" goto hang
+                type "%~dp0status.json"
+                exit /b 0
+                :help
+                echo help>>"%~dp0calls.txt"
+                set /p result=<"%~dp0status.json"
+                if "%result%"=="unsupported" exit /b 1
+                echo Usage: claude auth status [options] --json
+                exit /b 0
+                :hang
+                pushd "%~dp0"
+                "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$PID | Set-Content -Encoding Ascii child.tmp; Move-Item child.tmp child.pid; Start-Sleep 30"
+                """.ReplaceLineEndings(), Encoding.ASCII);
+            var auth = new ClaudeAuth(new HostLog(DirectoryPath), Clock, cli, () => keyPresent);
+            _monitor = auth.RunAsync(_sessions, _protocol.HasAuthenticatedClients, account =>
+            {
+                _protocol.UpdateAccount(account);
+                _checked.Release();
+            }, Cancellation);
+        }
+
+        public async Task<TestPeer> AuthenticateAsync(Paired paired, string[]? clientCapabilities = null)
         {
             var peer = await OpenPhoneAsync(paired.Offer);
-            var challenge = await peer.ExpectAsync("hello");
+            var challenge = await peer.NextAsync("hello");
+            if (clientCapabilities is not null)
+            {
+                Assert.Equal(JsonValueKind.Array, challenge.Field("capabilities").ValueKind);
+                Assert.Contains("snapshot_pages", challenge.Field("capabilities").EnumerateArray().Select(c => c.GetString()));
+            }
+
             string mac = Mac(paired.Secret, paired.DeviceId, challenge.Text("nonce")!);
-            await peer.SendAsync(new { t = "auth", paired.DeviceId, mac });
-            peer.Auth = await peer.ExpectAsync("auth_ok");
+            await peer.SendAsync(new { t = "auth", paired.DeviceId, mac, clientCapabilities });
+            peer.Auth = await peer.NextAsync("auth_ok");
             Assert.Equal(paired.DeviceId, peer.Auth.Text("deviceId"));
             Assert.Equal(paired.ReadOnly, peer.Auth.Field("readOnly").GetBoolean());
             return peer;
@@ -391,7 +777,8 @@ public sealed class WssIntegrationTests
         {
             _protocol.CloseAll();
             await _lifetime.CancelAsync();
-            await Task.WhenAll(_remote, HostServer.StopAsync(_local), _sessions.StopAsync());
+            await Task.WhenAll(_remote, _monitor, HostServer.StopAsync(_local), _sessions.StopAsync());
+            _checked.Dispose();
             _certificate.Dispose();
             _tls.Dispose();
             _lifetime.Dispose();
@@ -459,6 +846,19 @@ public sealed class WssIntegrationTests
         public Task ConnectAsync(Uri uri) => _socket.ConnectAsync(uri, cancellation);
         public ValueTask SendAsync(object value) => _socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options).AsMemory(),
             WebSocketMessageType.Text, endOfMessage: true, cancellation);
+
+        public ValueTask SendTextAsync(string text) => _socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(),
+            WebSocketMessageType.Text, endOfMessage: true, cancellation);
+
+        public async Task<JsonElement> NextAsync(string type)
+        {
+            var frame = await ReceiveAsync();
+            Assert.Equal(WebSocketMessageType.Text, frame.Type);
+            Assert.InRange(frame.Bytes.Length, 1, 2 * 1024 * 1024 - 1);
+            using var doc = JsonDocument.Parse(frame.Bytes);
+            Assert.Equal(type, doc.RootElement.Text("t"));
+            return doc.RootElement.Clone();
+        }
 
         public async Task<JsonElement> ExpectAsync(string type, Func<JsonElement, bool>? match = null)
         {

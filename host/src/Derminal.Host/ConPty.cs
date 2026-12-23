@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using Microsoft.Win32.SafeHandles;
@@ -43,6 +44,29 @@ internal sealed class ConPty : IAsyncDisposable
 
     public int Pid { get; }
     public Task<int> Exited { get; }
+
+    public int[] JobProcessIds()
+    {
+        lock (_gate)
+        {
+            return _close is null ? Native.JobProcessIds(_job) : [];
+        }
+    }
+
+    public bool Contains(Process process)
+    {
+        lock (_gate)
+        {
+            if (_close is not null || process.Id == Pid)
+            {
+                return false;
+            }
+
+            // A PID from a job snapshot may have been recycled. Verify the open process handle too.
+            Native.Check(Native.IsProcessInJob(process.SafeHandle, _job, out bool member));
+            return member;
+        }
+    }
 
     public static ConPty Start(string executable, string commandLine, string cwd, string environment,
         short cols, short rows, Action<byte[], int> append)
@@ -100,10 +124,10 @@ internal sealed class ConPty : IAsyncDisposable
         }
     }
 
-    public Task<string?> WriteAsync(Guid id, byte[] bytes, Func<bool> allowed)
+    public Task<(string? Error, bool Written)> WriteAsync(Guid id, byte[] bytes, Func<bool> allowed)
     {
-        var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        return _writes.Writer.TryWrite(new(id, bytes, allowed, result)) ? result.Task : Task.FromResult<string?>("input_busy");
+        var result = new TaskCompletionSource<(string?, bool)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _writes.Writer.TryWrite(new(id, bytes, allowed, result)) ? result.Task : Task.FromResult<(string?, bool)>(("input_busy", false));
     }
 
     public bool Resize(short cols, short rows)
@@ -201,6 +225,8 @@ internal sealed class ConPty : IAsyncDisposable
             fixed (char* env = environment)
             {
                 const uint flags = 0x00080000 | 0x00000400 | 0x00000004; // EXTENDED_STARTUPINFO_PRESENT, UNICODE_ENVIRONMENT, SUSPENDED
+                // A launcher can pass down an ignore-Ctrl+C flag. Do not pass it on to the terminal.
+                Native.Check(Native.SetConsoleCtrlHandler(0, false));
                 Native.Check(Native.CreateProcess(executable, mutableCommand, 0, 0, false, flags, env, cwd, in startup, out var info));
                 GC.KeepAlive(job);
                 return info;
@@ -242,15 +268,20 @@ internal sealed class ConPty : IAsyncDisposable
         await foreach (var input in _writes.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             string? failure = null;
+            bool written = false;
             if (!input.Allowed())
             {
-                failure = "not_controller";
+                failure = Exited.IsCompleted ? "not_running" : "not_controller";
             }
             else
             {
                 try
                 {
-                    dedupe.Apply(input.Id, () => _input.Write(input.Bytes));
+                    dedupe.Apply(input.Id, () =>
+                    {
+                        _input.Write(input.Bytes);
+                        written = true;
+                    });
                 }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                 {
@@ -258,14 +289,14 @@ internal sealed class ConPty : IAsyncDisposable
                 }
             }
 
-            input.Result.TrySetResult(failure);
+            input.Result.TrySetResult((failure, written));
         }
     }
 
     private static Task<T> Dedicated<T>(Func<T> run) => Task.Factory.StartNew(run, CancellationToken.None,
         TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    private sealed record PendingInput(Guid Id, byte[] Bytes, Func<bool> Allowed, TaskCompletionSource<string?> Result);
+    private sealed record PendingInput(Guid Id, byte[] Bytes, Func<bool> Allowed, TaskCompletionSource<(string?, bool)> Result);
 }
 
 internal static partial class Native
@@ -282,6 +313,37 @@ internal static partial class Native
     {
         var limits = new ExtendedLimits { Basic = new BasicLimits { Flags = 0x00002000 } }; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         Check(SetInformationJobObject(job, 9, (nint)(&limits), (uint)sizeof(ExtendedLimits)));
+    }
+
+    internal static unsafe int[] JobProcessIds(SafeFileHandle job)
+    {
+        // JobObjectBasicProcessIdList: two DWORD counts followed by an array of ULONG_PTRs.
+        for (int capacity = 16; ; capacity *= 2)
+        {
+            byte[] buffer = new byte[8 + capacity * IntPtr.Size];
+            fixed (byte* data = buffer)
+            {
+                if (!QueryInformationJobObject(job, 3, data, buffer.Length, 0))
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error == 234 && capacity < 65536) // ERROR_MORE_DATA
+                    {
+                        continue;
+                    }
+
+                    throw new Win32Exception(error);
+                }
+
+                int count = ((int*)data)[1];
+                int[] ids = new int[count];
+                for (int i = 0; i < count; i++)
+                {
+                    ids[i] = (int)((nuint*)(data + 8))[i];
+                }
+
+                return ids;
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -352,6 +414,10 @@ internal static partial class Native
     [LibraryImport("kernel32.dll")]
     internal static partial void DeleteProcThreadAttributeList(nint list);
 
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool SetConsoleCtrlHandler(nint handler, [MarshalAs(UnmanagedType.Bool)] bool add);
+
     [LibraryImport("kernel32.dll", EntryPoint = "CreateProcessW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static unsafe partial bool CreateProcess(string executable, char* commandLine, nint processAttributes, nint threadAttributes,
@@ -364,6 +430,14 @@ internal static partial class Native
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetInformationJobObject(SafeFileHandle job, int infoClass, nint info, uint size);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool QueryInformationJobObject(SafeFileHandle job, int infoClass, byte* buffer, int size, nint length);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, [MarshalAs(UnmanagedType.Bool)] out bool member);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

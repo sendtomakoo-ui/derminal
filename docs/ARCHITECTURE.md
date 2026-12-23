@@ -1,138 +1,133 @@
 # DERMINAL architecture
 
-A per-user Windows host process owns DERMINAL's Claude Code terminals. The Windows desktop app and the Android app connect to that host.
+A per-user Windows host owns DERMINAL's Claude Code terminals. The Windows desktop app and the Android app connect to that host.
 
-```
- Android app ──WSS (TLS, pinned cert)──► Tailscale 100.x ──┐
-                                                           ├─► derminal-host.exe ──ConPTY──► claude.exe (xN)
+```text
+ Android app ──WSS (pinned TLS)──► Tailscale ──────────────┐
+                                                           ├─► derminal-host.exe ──ConPTY──► Claude Code
  Windows app ──WS 127.0.0.1 + local token ─────────────────┘         │
                                                                      ├─ SQLite  %LOCALAPPDATA%\DERMINAL\derminal.db
- claude hooks ──derminal-hook.exe──HTTP 127.0.0.1──────────────────► └─ DPAPI   cert, device secrets, local token
+ Claude hooks ──derminal-hook.exe──HTTP 127.0.0.1──────────────────► └─ DPAPI   cert, device secrets, local token
 ```
 
 ## Components
 
 | Path | Purpose |
 |---|---|
-| `host/` | The .NET 10 solution includes `Derminal.Host`, a WinExe that runs in the background without a console. Claude hooks call the small `Derminal.Hook` executable. `Derminal.Host.Tests` uses xUnit. |
-| `apps/derminal/` | One Flutter app serves both platforms. The Windows desktop and Android mobile layouts share a protocol, state, and a design system. |
-| `packaging/windows/` | The Inno Setup script installs the app, host, hook, and Start Menu entry. The desktop icon and startup at login are optional. |
-| `packaging/android/` | The signing guide describes the keystore. The keystore stays outside the repository. |
-| `scripts/` | These scripts set up the toolchain and build releases. |
-| `releases/` | This directory holds the build artifacts and SHA256SUMS. Git ignores everything here except the documentation. |
+| `host/` | The .NET 10 solution includes the background `Derminal.Host`, the `Derminal.Hook` executable and xUnit tests in `Derminal.Host.Tests`. |
+| `apps/derminal/` | One Flutter app serves both platforms. The Windows desktop and Android mobile layouts share a protocol, state and a design system. |
+| `apps/derminal/third_party/xterm/` | Flutter uses a local copy of xterm 4.0.0. The [local changes](../apps/derminal/third_party/xterm/README.md) cover scrolling, mouse coordinates, Alt keys and text extraction. |
+| `packaging/windows/` | Inno Setup installs the app, host, hook and Start menu entry. The desktop icon and host startup at login are optional. |
+| `packaging/android/` | The signing guide describes the external keystore. Keep signing files outside the repository. |
+| `scripts/build-release.ps1` | Builds and packages the Windows and Android clients. See [release build](../releases/BUILD.md). |
+| `releases/` | Local artifacts and `SHA256SUMS.txt`. Git ignores everything here except the Markdown documentation. |
 
 ## Host
 
-The named mutex `Local\DERMINAL-Host` limits the host to one instance per user. The desktop app starts the host if it is not running. Closing the window leaves the host running. Users can enable startup at login through `HKCU\...\Run`.
+The named mutex `Local\DERMINAL-Host` prevents a second host in the same Windows session. Closing the window normally hides it in the tray. **Quit app only** leaves the host running; **Stop host** ends its live terminals. See [upgrade precautions](../releases/INSTALL.md) before replacing either executable.
 
-The host keeps its data in `%LOCALAPPDATA%\DERMINAL\`: `derminal.db`, `host.json`, `cert.pfx.dpapi`, and `logs\`. The `host.json` file holds the local port and a local token protected by the Windows Data Protection API. Its access control list restricts access to the current user.
+Startup at login uses the current user's Windows Run key. Uninstall removes the startup entry even if the app added it. The interactive uninstaller checks the mutex and warns if the host is running. Silent uninstall skips the prompt. Both request host shutdown and leave user data in place.
+
+The host keeps `derminal.db`, `hooks.json`, `host.json`, `cert.pfx.dpapi` and `logs\` in `%LOCALAPPDATA%\DERMINAL\`. The `host.json` file holds the local port and a token protected by the Windows Data Protection API (DPAPI). The host restricts directory access to the current user.
 
 ### Sessions
 
-The host starts sessions through ConPTY with `CreatePseudoConsole`. It runs the resolved `claude` executable with `--session-id <uuid>` for a new session or `--resume <uuid>` to resume one. It passes `--settings <json>` to add DERMINAL status hooks. The child process inherits the user's environment unchanged. Claude authentication, `~/.claude` settings, skills, MCP servers, and POK/CCR routing work as they do in a normal terminal.
+The host starts sessions through ConPTY. It holds the session lock from the live conversation check through publication or rollback. This can briefly delay other sessions, but keeps a startup hook or shutdown from missing a new process. Clients ask for confirmation before closing any live session. The host rejects an unforced close for `working` or `approval` and handles shutdown of that terminal without blocking the socket's next request.
 
-Each session keeps its terminal output in a bounded ring buffer. The `scrollbackBytes` setting defaults to 4 MiB. Offsets count bytes from the start of the session. The host never writes terminal output to disk.
+For managed and resumed sessions the host resolves `claude.exe`, `claude.cmd` or `claude.bat` and passes `--session-id <uuid>` for a new session or `--resume <uuid>` to resume one. The `--settings` argument points to `hooks.json`. The child inherits the host environment with a session ID, hook port and session-specific hook token added.
 
-The host checks status sources in this order:
+`powershellClaude` starts Windows PowerShell with `-NoExit` in the user's home directory, or in the conversation's directory for `resume`. Remote launches require approval before directory resolution and again for the resolved target. When the CLI is a `.cmd` or `.bat` file, the host rejects a network path for a direct Claude launch or any resume. Command Prompt would silently change directories.
 
-* On process exit, the exit code determines the status: Stopped, Completed, or Error.
-* Hook events set the status while the process runs. SessionStart sets running. UserPromptSubmit and PreToolUse each set working. A Notification with `permission_prompt` sets approval. Either a Notification with `idle_prompt` or a Stop event sets waiting.
-* A host disconnect has the lowest priority.
+When it finds the CLI, the host installs a shell-local `claude` function that forwards arguments and piped input to it with `--settings`. If the profile defines a `claude` function or alias, the host calls the CLI directly on the first launch and leaves subsequent calls to the profile. A missing hook executable does not prevent PowerShell from starting, but the host omits `--settings` in that case.
 
-The host never infers status from terminal text. Its only source for the model and token usage is the session transcript. Hooks receive its path in `transcript_path`. The host takes the last assistant `message.model` and sums `message.usage`. If a value is absent, the corresponding field is null in the host. The client shows nothing for that field.
+PowerShell inherits its own session ID, hook port and token when hooks are available. **Any program run in that terminal can read its hook token and fake that terminal's status.** The token does not authenticate a client or authorize another terminal's hooks.
+
+`SessionStart` attaches the conversation ID and existing working directory. A new ID resets transcript statistics. `SessionEnd` returns the shell to `running` but retains the last ID for resume. `ClaudeMonitor` checks the ConPTY job's process membership to report `claude`, `powershell` or `unknown` activity without reading terminal text. A transition from `claude` to `powershell` also clears a stale prompt if the end hook is missed. Direct launches without hooks only affect activity. Managed terminals ignore `SessionEnd` because `/clear` can also send it.
+
+At startup, the host uses the file version only for an executable with product name `Claude Code`. Otherwise it runs `--version` with a two-second timeout. Claude Code 2.1.335 and newer get direct-exec hooks. Older or unknown versions get quoted shell commands without `PermissionRequest`, `PostToolUseFailure`, `StopFailure` or `Interrupt`. `SessionEnd` runs synchronously.
+
+Each session keeps its terminal output in a bounded ring buffer. The `scrollbackBytes` setting defaults to 4 MiB. Offsets count bytes from the start of the session. The host does not persist terminal output. Claude Code's own conversation transcripts are separate.
+
+- `SessionStart` sets running unless its source is `compact`. Prompt submission and tool start, success or failure set working. Background tools cannot clear waiting, and a tool start cannot clear approval.
+- `PermissionRequest` or `permission_prompt` sets approval. Writing Enter or one choice from 1 to 9, optionally followed by Enter, sets working. A lone Escape sets waiting. Replayed input IDs are acknowledged without clearing a new prompt.
+- `Stop`, `StopFailure`, `Interrupt`, `idle_prompt`, `elicitation_dialog` and `elicitation_url_dialog` set waiting.
+- On exit, a requested close or interrupt sets stopped. Otherwise a zero exit code sets completed and a nonzero exit sets error.
+- The host does not infer status from terminal text. It reads model and token usage from the transcript supplied by the hooks. It uses the latest reported assistant model and counts the latest usage per message ID. Missing metadata is omitted.
+
+### Account and theme
+
+`ClaudeAuth` runs outside the protocol loop and skips checks while no authenticated client is connected. It logs the resolved CLI path, not arguments or output. It retries `claude auth status --help` until successful, prefers JSON for supported checks and kills the process tree on a five-second timeout. It caches login state and method for 10 seconds. A client connecting after inactivity or a `claude` → `powershell` activity transition requests an early refresh. When the CLI cannot report status, Windows supplies only the size of `ANTHROPIC_API_KEY`, not its value. Clients get the current state after authentication and updates only on changes.
+
+SQLite stores one shared theme object (up to 64 KiB of UTF-8 JSON). Any authenticated client can read it. The host checks write access, commits the replacement in a transaction, then notifies every other authenticated connection. No terminal lease is required.
+
+Clients store terminal text size separately in local preferences. On upgrade they start with the active theme's size. They send a default size for older clients and ignore the size in incoming themes.
 
 ### Discovery and restart
 
-The host finds live external sessions in `~/.claude/sessions/<pid>.json` and checks that the process is still running. The app shows each session's `status` and `name` with the label "External · not attachable". DERMINAL cannot attach because each session owns its console.
+The host checks `~/.claude/sessions/<pid>.json` against live processes. DERMINAL lists up to 256 external sessions but cannot attach to their consoles. For saved conversations, it considers the 128 newest inactive files in `~/.claude/projects/*/*.jsonl`. Discovery is not limited to approved folders. Even a read-only phone can request the list, including folder names and first prompt previews.
 
-The host finds resumable conversations in `~/.claude/projects/*/*.jsonl`. The file stem gives the conversation ID. Discovery includes the working directory `cwd`, the first user prompt, and the modification time `mtime`. The host refuses to resume a live session ID, whether it belongs to a DERMINAL session or to an external registry entry with a live process.
+Disconnecting a client does not stop the terminal. Stopping the host does. On restart the host retains session metadata in SQLite and marks previously live sessions `disconnected`.
 
-Running sessions end with the host. After a host restart, SQLite retains their metadata with the status `disconnected`. DERMINAL offers the Resume action because it assigned the Claude session ID.
+Resuming from **Saved conversations** starts Claude directly and replaces inactive cards for that conversation after launch. Resuming from a PowerShell session uses `powershell_resume` to open a new shell. The host keeps the old card until `SessionStart` confirms the requested conversation. Without hooks, it waits for the resume command's start signal and a detected Claude process. Neither path closes an open shell.
+
+The host reserves the requested conversation ID while PowerShell loads its profile. Seeing only PowerShell during startup does not release the reservation. The resume command signals its return even on failure. After a confirmed start, `SessionEnd` or a transition from Claude back to PowerShell also releases the ID. The shell keeps its last conversation ID for history. If startup is interrupted before the command runs or PowerShell blocks the return signal, you may need to close the new shell before retrying.
 
 ## Networking and security
 
 ### Connections
 
-Local clients connect to `ws://127.0.0.1:<port>/v1`. They read the port and the local authentication token from `host.json`. Only the same Windows user can read that file.
+Windows clients use `ws://127.0.0.1:<port>/v1` with the local token. The desktop app tries the running host first. It can start the bundled host if `host.json` is unreadable or the old port no longer accepts the connection. It retries a local authentication denial only if `host.json` changed during sign-in.
 
-The remote listener at `wss://<tailscale-ipv4>:47821/v1` binds only to the Tailscale adapter's IPv4 address in 100.64.0.0/10. It never binds to `0.0.0.0`. The host checks the address every 15 seconds and rebinds when it changes. When Tailscale is down, the host has no remote listener.
+The remote listener at `wss://<tailscale-ipv4>:47821/v1` binds only to the Tailscale adapter's IPv4 address in `100.64.0.0/10`, never to a wildcard address. The host checks the adapter every 15 seconds, rebinds when its address changes and removes the listener when there is no usable address.
 
-Tailscale connects Wi-Fi and cellular devices across network address translation, including carrier-grade translation, without port forwarding. It can use DERP relays for these connections. WireGuard and TLS both encrypt the connection. The host generates a self-signed ECDSA P-256 certificate for TLS. Clients pin its SHA-256 fingerprint from pairing.
+Tailscale handles connectivity across Wi-Fi and cellular networks without port forwarding. The Windows host generates a self-signed ECDSA P-256 certificate for TLS. The phone pins its SHA-256 fingerprint during pairing. This certificate is separate from the Android release signing certificate.
 
 ### Pairing and authentication
 
-The desktop app asks the host for a pairing offer. The host returns a single-use 128-bit base32 code valid for 5 minutes. The QR code contains `derminal://pair?h=<ip>&p=<port>&fp=<sha256hex>&c=<code>&n=<hostname>`.
+The desktop requests a single-use, 128-bit base32 code valid for five minutes. The QR code contains the endpoint, host name, TLS fingerprint and pairing code. The first attempt consumes the code even if the desktop user denies the request.
 
-The phone generates a 32-byte device secret and stores it in Keystore-backed secure storage. It connects and sends `pair_request`. The desktop app shows the request for approval. The user can grant read-only access. On approval, the host stores the device and protects its secret with the Windows Data Protection API. The first pairing attempt consumes the code even if the user denies the request.
+The phone generates a 32-byte secret. The approval prompt receives the source IP observed by the host alongside the device’s self-reported name and platform. After local approval the host stores the secret under DPAPI and the phone saves its pairing in secure storage. On subsequent connections the host sends a fresh nonce and the phone authenticates with HMAC-SHA256. The host compares authentication codes in constant time.
 
-Each time a paired device connects, the host sends `hello{nonce}`. The client replies with `auth{deviceId, mac = HMAC-SHA256(secret, "derminal-auth-v1|" + deviceId + "|" + nonce)}`. The host compares authentication codes in constant time. After 5 failed attempts from one IP address in 60 seconds, the host blocks that address for 5 minutes.
+Both listeners reject WebSocket upgrades carrying an `Origin` header with HTTP 403. The remote listener allows eight pending WebSocket handshakes per IP. Authentication or disconnect releases a slot. Five wrong credentials from one remote IP in 60 seconds block that address for five minutes. Timeouts and disconnects do not count. Both limits return HTTP 429 and neither applies to the local listener. The handshake limit does not prevent someone on the tailnet from occupying all 64 connections on the remote listener.
 
 ### Access and audit
 
-Revoking a device deletes its secret and immediately closes its open connections.
-
-Only one client at a time controls a session. The host rejects input and resize requests from other clients. A client with write access can use `take_control` to take over. Read-only devices cannot take control. The desktop app gets control of new sessions it starts.
-
-Remote clients can start sessions only in directories on the host's approved list. The user edits that list on the desktop.
-
-The SQLite `audit` log records pairing offers, approvals, denials, authentication failures, connections, disconnections, revocations, and control changes. It never records terminal content.
+- Only one connection per terminal can send input or resize it. The creator initially controls the terminal. Writable clients can take over. Compare `controllerConnectionId` with `auth_ok.connectionId`, not the device ID: every desktop client uses `local`. Only paired remote controllers have a `controllerName` in snapshots and updates.
+- With `control_denied`, the client correlates a refused takeover by both session ID and request UUID. Unrelated alerts leave pending keystrokes intact. The client sends them only after the same connection gains control, discards them on loss of the target, access or connection, and keeps a five-second timeout for older hosts.
+- Read-only devices cannot take control. Revoking a device deletes its secret and closes its open connections.
+- A remote create or resume needs a working directory in or under an approved folder. A resume must match the saved working directory. The approved list is not a filesystem sandbox.
+- The SQLite audit log keeps the newest 10,000 events: pairing, authentication failures, connections, disconnections, device access and control changes, not terminal content. Failed sign-ins and denied pairings can fill at most 1,000 of those rows, so repeated attempts cannot push out the rest. Audit pages run newest first. The optional `before` cursor excludes that ID, and `more` appears only when older rows remain.
 
 ## Wire protocol v1
 
-Text frames carry JSON objects with the field `t`. The protocol supports permessage-deflate. Binary frames carry terminal output in the form `0x01 | sid (16 bytes, UUID big-endian RFC 4122 order) | offset (u64 BE) | bytes`.
+[PROTOCOL.md](PROTOCOL.md) defines the endpoints, authentication, message fields, errors and binary layout. JSON text messages carry control data. Binary messages carry terminal output with a session ID and absolute byte offset.
 
-Clients send these messages to the host:
+Every authenticated connection subscribes to session metadata until disconnect. `SessionManager` queues the initial snapshot and later `list` snapshots under the same lock as changes and removals. The socket's single writer encodes a snapshot one page at a time before sending later messages. Clients advertising `snapshot_pages` receive complete JSON messages below 2 MiB, with `more: true` until the last page. Legacy clients get one message, truncated with a logged warning when necessary.
 
-| t | Fields | Notes |
-|---|---|---|
-| `auth` | `deviceId, mac` | Only remote clients send this reply to `hello`. |
-| `local_auth` | `token` | Use only on loopback. |
-| `pair_request` | `code, deviceName, platform, secret (base64)` | An unauthenticated remote client can pair only while the code is valid. |
-| `list` | | The host replies with `sessions`. |
-| `discover` | | The host replies with `discovered{live[], resumable[]}`. |
-| `subscribe` | `sid, from` | Set `from` to the next offset the client needs. Use 0 for all available output. |
-| `unsubscribe` | `sid` | |
-| `input` | `sid, id (uuid), data (string)` | The host replies with `ack{id}` or `nack{id, reason}`. For a duplicate accepted id, it sends `ack` without writing the input again. |
-| `resize` | `sid, cols, rows` | Only the controller can resize the terminal. |
-| `take_control` | `sid` | |
-| `create` | `id, cwd, title?, group?` | The host replies with `created{id, sid}` or `error{id}`. |
-| `resume` | `id, claudeSessionId, cwd` | The host refuses to resume a live session. |
-| `rename` / `pin` / `set_group` | `sid, value` | |
-| `close` | `sid, force` | With `force=false`, the host replies with `error{reason:"active"}` if the status is working or approval. |
-| `pair_offer` | | Only local clients can send this request. The host replies with `pair_offer{uri, expiresAt}`. |
-| `pair_decide` | `requestId, approve, readOnly` | Only local clients can decide a request. |
-| `devices` / `revoke{deviceId}` / `set_readonly{deviceId, value}` | | Only local clients can manage devices. |
-| `settings_get` / `settings_set{...}` | | Only local clients can request or change settings for approved directories, scrollback, and startup. |
-| `audit` | `limit` | Only local clients can request the audit log. |
-| `ping` | `ts` | The host replies with `pong{ts}`. |
+Terminal output subscriptions are separate and end on removal. When a connection exceeds its 2 MiB send budget, the host resets the largest live backlogs first until the rest fit. After the ring wraps, a `reset` starts replay a quarter of the way into the retained bytes to leave room for incoming output. The host skips up to three UTF-8 continuation bytes and reports the resulting offset in `reset.from`. A positive `reset.from` marks the pane’s history as trimmed until replay restarts at zero. Each `input` message is limited to 64 KiB of UTF-8 data. Queued input refused after process exit returns `not_running`; a lost lease returns `not_controller`. The client replaces unpaired UTF-16 surrogates with U+FFFD before sending JSON.
 
-The host sends these messages to clients:
+The client retries transient failures with jittered exponential backoff capped at 30 seconds. After 60 seconds of stable connection the next retry starts at the initial delay. On reconnect the client resubscribes from its last offset. Input without an acknowledgment is unconfirmed and never automatically resent.
 
-* `hello{nonce, hostName, version}`, `auth_ok{deviceId, readOnly}`, `auth_fail`
-* `sessions{items[]}`, `session_update{item}`, `session_removed{sid}`
-* `reset{sid, from}` tells the client that the requested offset is no longer available. The client must clear its terminal. Replay starts at `from`.
-* `ack`, `nack`
-* `pair_pending{requestId, deviceName,
-platform}` goes to local clients. `pair_result{ok, deviceId?, readOnly?}` goes to the pairing phone.
-* `error{id?, reason}`, `revoked`
+## Flutter client
 
-A session item has these fields: `sid, claudeSessionId, title, cwd, group, pinned, kind ("managed"|"resumed"), status
-("starting"|"running"|"working"|"waiting"|"approval"|"completed"|"stopped"|"error"|"disconnected"),
-startedAt, lastActivityAt, exitCode?, model?, usage?{input,output,cacheRead,cacheCreate}, controller?, cols, rows,
-offset`.
+The desktop restores tab order, active tab, split pane, orientation and divider position from local preferences only after the final snapshot page. Missing sessions are skipped. The app remembers each terminal's distance from the bottom while switching tabs or panes.
 
-### Flow control and reconnects
+Windows sends printable text through Flutter's text input client, not a second time through the hardware key handler. Android uses a separate text client and hardware listener. A failed send in **Compose text** keeps the draft in the current pane, not in another session.
 
-Each connection has a send queue limited to 2 MiB. If a subscriber's queue overflows, the host drops its queued output. It sends `reset{sid, from=current ring start}` and replays the available output. The host limits queued input. Each `input` frame can carry at most 64 KiB.
+Search scans the active xterm buffer in slices. It joins soft-wrapped rows, keeps up to 10,000 matches and tracks them by row identity. Incoming output schedules a refresh without scrolling to the newest match. Windows text export includes the main buffer and appends the alternate screen when active.
 
-The client retries with exponential backoff from 0.5 seconds to 30 seconds, with jitter. It resets the delay after 60 seconds of stable connection. After reconnecting, the client subscribes again from its last offset. It marks input that lacks an `ack` as "not confirmed". It never resends that input automatically.
+Session alerts come from live status changes, not snapshots. The client skips the focused session and locally muted sessions. Ready and waiting alerts share a 10-second cooldown per session; approval and exit alerts bypass and clear it. Windows uses in-app messages and, when the window is unfocused, native notifications where available. Native alerts do not include terminal content.
 
 ## Android
 
-DERMINAL has no push server. The Android app posts notifications when a session needs approval or a turn finishes, but only while the app process holds a connection. The design calls for an optional "Stay connected" foreground service, off by default. Keeping notifications active in the background would use more battery power.
+**App lock** uses Android's screen lock or biometrics through `local_auth`. It defaults to off and keeps the existing lock preference on upgrade. When enabled, it locks the workspace at startup and when the app goes into the background. It blocks input and resize requests while locked. The `derminal/window` channel sets Android's `FLAG_SECURE` to block screenshots for as long as the setting is on, including while unlocked. A platform error shows a warning.
 
-Users can enable a biometric lock through `local_auth`. The app stores secrets in `flutter_secure_storage`, which uses Android Keystore.
+[Stay connected](../releases/REMOTE-ACCESS.md#stay-connected-on-android) is an Android-only opt-in, off by default. The non-exported `specialUse` foreground service supports the existing Flutter process. It does not open another socket, run a second Dart client or read credentials. It posts a silent, ongoing notification with private visibility and no session content. **Session notifications** is a separate opt-in for generic approval, input, completion and error alerts over a live connection. There is no push server.
+
+- A new service start requires the app in the foreground, unlocked and online with a paired PC, with notifications and the **Stay connected** channel allowed. A saved opt-in waits for those conditions. A background network change alone cannot start it.
+- An existing service can remain active during transient reconnects or while the app is locked. Pairing data stays in `flutter_secure_storage`.
+- Opting out, forgetting the host, receiving revocation or entering a blocked link state disables the preference. The service is non-sticky and stops with the task. Android can still stop the process; the service does not guarantee connectivity or notification delivery.
 
 ## Cost
 
-The Tailscale Personal plan is free. Check the current terms at tailscale.com/pricing. DERMINAL needs no separate server or hosting.
+DERMINAL needs no separate application server. Check Tailscale's current pricing and terms for the network you use.

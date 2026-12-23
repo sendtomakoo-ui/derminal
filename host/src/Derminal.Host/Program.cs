@@ -55,16 +55,19 @@ internal static class Program
         var local = server.Local();
         Task remote = Task.CompletedTask;
         Task maintenance = Task.CompletedTask;
+        Task account = Task.CompletedTask;
         try
         {
             await local.StartAsync(stop.Token).ConfigureAwait(false);
             string address = local.Urls.Single();
             int localPort = new Uri(address).Port;
-            sessions.StartHooks(localPort);
+            var cli = new ClaudeAuth(log);
+            await sessions.StartHooksAsync(localPort, cli, stop.Token).ConfigureAwait(false);
             HostFiles.WriteEndpoint(localPort, token);
             log.Write("host_started");
             remote = server.RemoteLoopAsync(certificate, stop.Token);
             maintenance = RefreshLoopAsync(sessions, log, stop.Token);
+            account = cli.RunAsync(sessions, protocol.HasAuthenticatedClients, protocol.UpdateAccount, stop.Token);
             await Task.Delay(Timeout.InfiniteTimeSpan, stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -76,7 +79,7 @@ internal static class Program
             await stop.CancelAsync().ConfigureAwait(false);
             HostFiles.TryDelete(HostFiles.EndpointFile);
             protocol.CloseAll();
-            await Task.WhenAll(HostServer.StopAsync(local), remote, maintenance, sessions.StopAsync()).ConfigureAwait(false);
+            await Task.WhenAll(HostServer.StopAsync(local), remote, maintenance, account, sessions.StopAsync()).ConfigureAwait(false);
             CryptographicOperations.ZeroMemory(token);
             log.Write("host_stopped");
         }

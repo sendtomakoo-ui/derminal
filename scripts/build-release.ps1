@@ -1,6 +1,6 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
-    [string] $AppVersion = '1.0.0'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')]
+    [string] $AppVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,13 +11,46 @@ $flutter = 'Z:/DEVTOOLS/flutter/bin/flutter.bat'
 $iscc = 'Z:/DEVTOOLS/InnoSetup/ISCC.exe'
 $androidSdk = 'Z:/DEVTOOLS/android-sdk'
 $apksigner = Join-Path $androidSdk 'build-tools/36.0.0/apksigner.bat'
+$aapt2 = Join-Path $androidSdk 'build-tools/36.0.0/aapt2.exe'
 $icon = Join-Path $app 'windows/runner/resources/app_icon.ico'
 $installerScript = Join-Path $root 'packaging/windows/derminal.iss'
 $signingScript = Join-Path $root 'packaging/android/Initialize-ReleaseSigning.ps1'
 $hostProject = Join-Path $root 'host/src/Derminal.Host/Derminal.Host.csproj'
 $hookProject = Join-Path $root 'host/src/Derminal.Hook/Derminal.Hook.csproj'
 
-foreach ($path in @($flutter, $iscc, $apksigner, $icon, $installerScript, $signingScript, $hostProject, $hookProject)) {
+function Resolve-ReleaseVersion {
+    param([string] $Pubspec, [string] $HostVersion, [string] $RequestedVersion)
+    $versions = [regex]::Matches($Pubspec, '(?m)^version:[ \t]+([0-9]+\.[0-9]+\.[0-9]+)\+[1-9][0-9]*[ \t]*\r?$')
+    if ($versions.Count -ne 1) { throw 'Expected one version: x.y.z+build in pubspec.yaml.' }
+    $version = $versions[0].Groups[1].Value
+    if ($RequestedVersion -and $RequestedVersion -ne $version) { throw "-AppVersion must match pubspec.yaml ($version)." }
+    if ($HostVersion -ne $version) { throw "host/Directory.Build.props must match pubspec.yaml ($version)." }
+    return $version
+}
+
+function Get-ReleaseFingerprint {
+    param([string[]] $SigningReport, [string] $ExpectedFingerprint)
+    $match = [regex]::Match(($SigningReport -join "`n"), '(?im)^Release certificate SHA-256:\s*((?:[0-9a-f]{2}:){31}[0-9a-f]{2})\s*$')
+    if (-not $match.Success) { throw 'The signing script did not report a valid release certificate fingerprint.' }
+    $fingerprint = $match.Groups[1].Value.Replace(':', '')
+    if ($fingerprint -ine $ExpectedFingerprint) { throw 'Restore the original Android release key before building an update.' }
+    return $fingerprint
+}
+
+function Assert-NotificationIcon {
+    param([string[]] $Resources, [int] $DumpExitCode)
+    if ($DumpExitCode -ne 0) { throw "aapt2 dump resources failed (exit $DumpExitCode)." }
+    # The notification plugins resolve this drawable by name, not by its APK file path.
+    if (($Resources -join "`n") -cnotmatch '(?m)^[ \t]*resource[ \t]+0x[0-9a-fA-F]{8}[ \t]+drawable/ic_stat_derminal(?:[ \t]|\r?$)') {
+        throw 'The APK is missing the compiled notification drawable/ic_stat_derminal.'
+    }
+}
+
+$pubspec = Get-Content -LiteralPath (Join-Path $app 'pubspec.yaml') -Raw
+$hostProps = [xml](Get-Content -LiteralPath (Join-Path $root 'host/Directory.Build.props') -Raw)
+$AppVersion = Resolve-ReleaseVersion $pubspec $hostProps.Project.PropertyGroup.Version $AppVersion
+
+foreach ($path in @($flutter, $iscc, $apksigner, $aapt2, $icon, $installerScript, $signingScript, $hostProject, $hookProject)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required release input is missing: $path" }
 }
 $dotnet = (Get-Command dotnet.exe -ErrorAction Stop).Source
@@ -43,6 +76,11 @@ function Publish-Component([string] $Project, [string] $ExpectedName, [string] $
     }
 }
 
+# An update must use the original public signing certificate, not just any valid key pair.
+$signingReport = @(& $signingScript -VerifyOnly)
+$expectedFingerprint = Get-ReleaseFingerprint $signingReport '30C19FEAB901DB2BCA0B3722F14B83BFF208857FEB3688594590B1A43A714628'
+$signingReport | Write-Output
+
 $staging = Join-Path (Join-Path $releases 'staging') ([guid]::NewGuid().ToString('N'))
 $hostOutput = Join-Path $staging 'host-publish'
 $hookOutput = Join-Path $staging 'hook-publish'
@@ -62,11 +100,6 @@ try {
     Push-Location $app
     try {
         Invoke-Checked $flutter @('build', 'windows', '--release')
-        $signingReport = @(& $signingScript)
-        $match = [regex]::Match(($signingReport -join "`n"), '(?im)^Release certificate SHA-256:\s*([0-9a-f:]{95})\s*$')
-        if (-not $match.Success) { throw 'The signing script did not report a valid release certificate fingerprint.' }
-        $expectedFingerprint = $match.Groups[1].Value.Replace(':', '')
-        $signingReport | Write-Output
         $env:DERMINAL_KEY_PROPERTIES = Join-Path $env:USERPROFILE '.derminal-signing/key.properties'
         Invoke-Checked $flutter @('build', 'apk', '--release')
     } finally { Pop-Location }
@@ -82,6 +115,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $flutterOutput 'derminal.exe') -Path
     throw "Flutter Windows release executable is missing in $flutterOutput."
 }
 if (-not (Test-Path -LiteralPath $apkOutput -PathType Leaf)) { throw "Flutter release APK is missing: $apkOutput" }
+$resourceDump = @(& $aapt2 dump resources $apkOutput)
+Assert-NotificationIcon $resourceDump $LASTEXITCODE
 Copy-Item -Path (Join-Path $flutterOutput '*') -Destination $package -Recurse -Force
 # The host has more dependencies than the hook. Copy the host files last to keep its versions of shared framework files.
 Copy-Item -Path (Join-Path $hookOutput '*') -Destination $packageHost -Recurse -Force
@@ -110,8 +145,8 @@ foreach ($signer in $signerDigests) {
 }
 Write-Output $verificationText
 
-Invoke-Checked $iscc @("/DAppVersion=$AppVersion", "/DStagingDir=$package", "/O$releases", $installerScript)
-$setupPath = Join-Path $releases 'DERMINAL-Setup-Windows-x64.exe'
+Invoke-Checked $iscc @("/DAppVersion=$AppVersion", "/DStagingDir=$package", "/O$staging", $installerScript)
+$setupPath = Join-Path $staging 'DERMINAL-Setup-Windows-x64.exe'
 if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) { throw 'Inno Setup did not produce the expected installer.' }
 
 $portableReadme = @'
@@ -122,16 +157,18 @@ The host stores paired devices and metadata in %LOCALAPPDATA%\DERMINAL, outside 
 Deleting the portable folder does not delete that user data.
 '@
 [IO.File]::WriteAllText((Join-Path $package 'README-PORTABLE.txt'), $portableReadme, (New-Object Text.UTF8Encoding($false)))
-$zipPath = Join-Path $releases 'DERMINAL-Portable-Windows-x64.zip'
-Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zipPath -Force
-$apkPath = Join-Path $releases 'DERMINAL-Android.apk'
-Copy-Item -LiteralPath $apkOutput -Destination $apkPath -Force
+$zipPath = Join-Path $staging 'DERMINAL-Portable-Windows-x64.zip'
+Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zipPath
+$apkPath = Join-Path $staging 'DERMINAL-Android.apk'
+Copy-Item -LiteralPath $apkOutput -Destination $apkPath
 
 $checksums = foreach ($path in @($setupPath, $zipPath, $apkPath)) {
     $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($path))"
 }
-[IO.File]::WriteAllText((Join-Path $releases 'SHA256SUMS.txt'), (($checksums -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+$checksumPath = Join-Path $staging 'SHA256SUMS.txt'
+[IO.File]::WriteAllText($checksumPath, (($checksums -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 $signature = Get-AuthenticodeSignature -LiteralPath $setupPath
+Move-Item -LiteralPath $setupPath, $zipPath, $apkPath, $checksumPath -Destination $releases -Force
 Write-Output "Installer Authenticode status: $($signature.Status)"
 Write-Output "Release files written to $releases"

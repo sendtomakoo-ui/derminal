@@ -1,74 +1,106 @@
-# DERMINAL build status
+# DERMINAL handoff, 2026-12-22
 
-Coordinator handoff for 2026-12-14. `docs/ARCHITECTURE.md` defines the plan. `docs/PROTOCOL.md` documents the wire fields from the host code.
+**Deployed:** Windows and the phone both run 1.3.1+9. Do not use 1.3.0 on Windows. Its terminal ignores typed letters, numbers and symbols.
 
-## Toolchain
+## What's in 1.3.1
 
-The tools are outside PATH. Setup made no global edits.
+- Typing works in Windows terminals again. 1.3.0 opened its text connection without a view ID, so the Windows engine rejected it.
+- Letters typed faster than the app can clear the platform's text no longer repeat.
 
-- Flutter 3.50.3 stable runs from `Z:/DEVTOOLS/flutter/bin/flutter.bat`. The Android SDK at `Z:/DEVTOOLS/android-sdk` includes platforms 35/36/37 and build-tools 35/36.
-- Inno Setup 7.1.1 uses `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. The JDK 21 keytool is at `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
-- The build uses the .NET 10.0.301 SDK and Visual Studio Build Tools 2022. The user approved the User Account Control prompt to add the ATL component.
-- The user approved turning on Windows Developer Mode for Flutter plugin symlinks.
-- The PC runs Tailscale 1.92.5 and is signed in at 100.91.143.117 under the host name fraudkuna. Tailscale lists only the PC. The phone has not joined the network.
-- The active GitHub CLI account is sendtomakoo-ui. The repository at https://github.com/sendtomakoo-ui/derminal is private. The push on 2026-12-14 put origin/main at 03a1c86. The old repository Xaii-SR/derminal is empty and unused. Xaii-SR has an unverified email address. The user can delete the old repository.
-- `.pok/project.json` configures POK for Z:/DERMINAL. The `/unslop` skill uses `disable-model-invocation`. The user must type `/unslop`.
+## What's in 1.3.0
 
-## Background worker reports
+- PowerShell + Claude tracks the conversation, folder, prompts, model and token use. Resuming from a PowerShell session opens a new shell in the conversation's folder.
+- Terminal search follows new output and finds text across wrapped lines. Windows keeps scroll positions across tabs and splits. Each device keeps its own text size.
+- Android App lock accepts the phone's screen lock or biometrics and requests screenshot protection.
+- Sessions can be renamed only in DERMINAL, temporarily or everywhere, including in Claude.
+- Choose full or reduced [motion](MOTION.md) on each device, or follow the system setting. Reduced motion skips slides and zooms but keeps some fades.
+- Pairing shows the source IP. Session details identify the phone in control. Windows pages through up to 10,000 audit events.
 
-### host-sol
+See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.md) and [protocol v1](PROTOCOL.md).
 
-Sol owns `host/`.
+## Verification
 
-**DONE**
+**Local release `9d1c7a6` (`release/1.3.1`):**
 
-The worker finished the first pass. The Release build produced 0 warnings. The worker reported 38/38 xUnit tests passing. Publishing succeeded. The live ConPTY smoke test passed. The worker verified that the DERMINAL hooks merge with user hooks.
+- Windows: installed in place over 1.3.0+8. The app reported 1.3.1+9. The host and hook reported 1.3.1.0. The window opened and the host responded.
+- Android: `adb install -r` succeeded over 1.3.0+8 with DERMINAL in the background. Android reported 1.3.1, version code 9. The installed base APK's SHA-256 matched the release APK.
+- Typing: a test build ran the real terminal pane on the Windows engine without a host. Posted key messages arrived once each, in order, at normal speed, in a burst and after the window lost and regained focus.
+- `flutter test --concurrency=2` exited 0, 391 passed, 0 failed. `flutter analyze` found no issues.
+- `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 175 passed, 0 failed, 0 skipped.
+- `scripts/test-release.ps1` and `scripts/build-release.ps1` both exited 0 for 1.3.1+9. All three packages matched `SHA256SUMS.txt`. The APK verified against the expected release certificate. The Windows installer was unsigned.
 
-**IN PROGRESS**
+**Windows profile: the 4.2 ms target was not met.** At `cc0b96c`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
 
-- The worker is writing loopback secure WebSocket integration tests for pairing, HMAC authentication, rate limiting, revocation, read-only access, `take_control`, deduplication, and `reset`.
-- Work continues on `--status` and `--shutdown`.
-- The worker is checking hook latency and `"async": true`.
-- Protocol additions include remoteAddress, approvedDirs for remote clients, and pair_closed.
+| Output | Median build | Median raster | Over budget (total) | Over budget (panel steps) | Over budget (moving box alone) |
+|---|---:|---:|---:|---:|---:|
+| Plain | 0.710 ms | 1.953 ms | 83/459 | 37/137 | 20/102 |
+| Styled | 1.103 ms | 4.612 ms | 350/470 | 110/145 | 21/104 |
 
-### app-sol
+## Local release files
 
-Sol owns `apps/derminal` and `assets/`. The Windows release builds at `build/windows/x64/runner/Release/derminal.exe`. The worker verified that closing the window sends the app to the tray. The analyzer reported no issues. The worker reported 12 passing tests.
+Use the matching set in `releases/`. [Verify the hashes and signatures](../releases/BUILD.md#verify-the-release-files) before updating. The filenames stay the same across builds.
 
-At the time of this report, the APK built but was DEBUG-signed. The coordinator sent the request to change `build.gradle.kts:8` to read the `DERMINAL_KEY_PROPERTIES` environment variable. The worker still needed to confirm removal of the junction workaround and had not run an integration test against the published host. The worker intentionally omitted the foreground service.
+- `DERMINAL-Setup-Windows-x64.exe`
+- `DERMINAL-Portable-Windows-x64.zip`
+- `DERMINAL-Android.apk` (version 1.3.1, code 9)
+- `SHA256SUMS.txt`
 
-### pack-terra
+### Rollback copies
 
-The worker owns `packaging/`, `scripts/build-release.ps1`, and `releases/*.md`.
+Earlier packages and manifests under `releases/staging/`:
 
-**DONE**
+- `previous-1.3.0+8/` (typing does not work on Windows)
+- `previous-1.2.3+7/`
+- `previous-1.2.2+6-0087276bc0084d7b9d28b2f97cfff176/`
+- `previous-1.2.1+5-117201e23daf4196b340563072168dc4/`
+- `previous-1.2.1+4-5b0a3df928524a6798601e293b5e3ca8/`
+- `previous-1.2.0-4722bc6365a34e33b6eeac4db69fb6ec/` (1.2.0+3)
+- `previous-1.1-before-1.2-32ca506375e24c108554c8942c77bb09/` (recovered 1.1.0+2 with the icon fix and a regenerated manifest)
+- `previous-1.1-before-transcript-b117518d9450404aa2ec7506f03ad462/` (before the transcript fix)
+- `previous-1.0-fd5b93f052944fc88ab00e1f8e1718b7/` (1.0.0+1)
 
-The parse checks passed. At the time of this report, the worker had not run ISCC or the full build.
+Do not use the older 1.1 build without the icon fix. Never overwrite a staging folder while its app or host is running.
 
-## Signing
+## Before updating
 
-The release keystore is `C:/Users/saiah/.derminal-signing/derminal-release.jks`. An access control check confirmed that only the user can access the keystore and `key.properties`. The certificate's SHA-256 fingerprint is `30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`. The user must back up the signing files.
+1. Save work and finish all live terminals. Check the old host with `.\host\derminal-host.exe --status` from the program folder. If it does not respond, do not assume there are zero sessions.
+2. With zero live sessions, choose "Stop host" in the tray and confirm, then "Quit app only". Closing the window just hides it. Wait for both processes to exit. Do not force them to quit.
+3. Follow the [update instructions](../releases/INSTALL.md). Keep `%LOCALAPPDATA%\DERMINAL` for pairings and session metadata. Install the APK over the existing app. See [remote access](../releases/REMOTE-ACCESS.md) for pairing.
 
-## State at 2026-12-14 23:30
+Update Windows and the phone before changing synced themes. Version 1.2.3 can overwrite a device's terminal text size.
 
-The build produced the files in `releases/`. Their hashes passed verification. The APK signer was CN=DERMINAL. The installer returned NotSigned. The push went to the private repository at github.com/sendtomakoo-ui/derminal. The SHA256SUMS line ending fix for CRLF is complete.
+Stopping the host loses terminal output. Resuming a saved conversation starts a new process. It does not restore a terminal or attach to an external one.
 
-**Open:** Two local clients share the `local` device ID. One client can briefly appear to control a session that the other controls.
+## Android signing continuity
 
-**Not tested:**
+Back up the original signing key and its configuration together in encrypted offline storage. Keep both out of the repository and packages. Restore missing files before building. A replacement key cannot update the installed app in place. See [Android signing](../packaging/android/SIGNING.md).
 
-- Installing and uninstalling DERMINAL with the installer.
-- The folder picker and the confirmation before closing an active session.
-- Running the app on a phone, using cellular, and taking screenshots at multiple resolutions.
-- The Nemotron review.
+Compare the APK signer's public certificate SHA-256 digest with this fingerprint, not the APK file hash or the host TLS fingerprint:
 
-The user ran /unslop on 2026-12-14. Workers rewrote prose, UI text, and comments in 37 files. Host: format, build, and 41 tests passed. App: format, analyze, and 13 tests passed. Nobody checked the new UI text by hand.
+`30:C1:9F:EA:B9:01:DB:2B:CA:0B:37:22:F1:4B:83:BF:F2:08:85:7F:EB:36:88:59:45:90:B1:A4:3A:71:46:28`
 
-## Coordinator next steps
+## Local build environment
 
-1. Wait for the host-sol and app-sol reports. Check the apksigner certificate and run the binaries to verify the claims.
-2. Run `scripts/build-release.ps1` with `DERMINAL_KEY_PROPERTIES` set. Verify the `releases/` artifacts, SHA256SUMS, and Authenticode status. Expect NotSigned.
-3. Run the setup executable, then launch DERMINAL and create a real Claude session. Take screenshots at the required resolutions.
-4. Use `reviewer` for an independent Nemotron review of the host security code. The user must type `/unslop` for the pass on interface text and documentation.
-5. Sign in to Tailscale on the PC and phone before testing pairing and cellular access. The test needs a physical phone. adb shows no device.
-6. Done: the private repository exists and main is pushed.
+- Flutter 3.50.3: `Z:/DEVTOOLS/flutter/bin/flutter.bat`.
+- Android SDK: `Z:/DEVTOOLS/android-sdk`. Compile SDK 37. Check signatures with `build-tools/36.0.0/apksigner.bat`.
+- Inno Setup 7.1.1: `Z:/DEVTOOLS/InnoSetup/ISCC.exe`. JDK 21: `C:/Program Files/Java/jdk-21.0.11/bin/keytool.exe`.
+- .NET SDK 10.0.301 and Visual Studio Build Tools 2022 with desktop C++ and ATL. Windows Developer Mode supports symbolic links for Flutter plugins.
+
+## Known limits
+
+- The Windows installer is unsigned. SmartScreen can warn.
+- Someone already on your tailnet could hold all 64 remote host connections open.
+- A paired read-only phone can list saved Claude conversations and see their names across all folders, not just approved ones. The host checks the 128 newest inactive conversation files.
+- Tooltips keep their standard fade. Menus can still animate when they open or when you close them with Escape.
+- One input can contain up to 64 KiB, including terminal controls. Check the terminal before resending an unconfirmed draft. It may already have arrived.
+- The terminal groups adjacent ASCII characters with matching styles when they fit the grid. This does not guarantee 239 Hz.
+- DERMINAL blocks a second resume while a slow PowerShell profile loads. It keeps the old card if the launch fails before confirmation. Third-party profiles can behave differently. If PowerShell's constrained language mode blocks the completion signal after a failed resume, you may need to close the new shell before retrying.
+- PowerShell + Claude cannot resume in a network folder when `claude` is a `.cmd` or `.bat` file. DERMINAL asks for a local folder instead of failing silently.
+
+## Not tested
+
+- The Windows installer's prompts, and uninstalling.
+- Real Claude conversations, including whether an open Claude window picks up a new name before you resume it.
+- A real Tailscale connection.
+- App behavior on the updated phone, including gestures, the status bar, screen lock, screenshot blocking and frame times.
+- The Windows system tray, IME, emoji panel and voice typing.

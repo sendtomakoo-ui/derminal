@@ -15,6 +15,12 @@ try {
     $keystore = Join-Path $signingDir 'derminal-release.jks'
     $properties = Join-Path $signingDir 'key.properties'
 
+    $failed = $false
+    try { $null = & $helper -VerifyOnly } catch { $failed = $true }
+    if (-not $failed -or (Test-Path -LiteralPath $signingDir)) {
+        throw 'Verification must reject an empty profile without creating replacement signing files.'
+    }
+
     $output = @(& $helper)
     if (-not (Test-Path -LiteralPath $keystore) -or -not (Test-Path -LiteralPath $properties)) {
         throw 'Signing initialization did not create both files.'
@@ -44,13 +50,31 @@ try {
         throw 'The second run changed the keystore or the signing properties.'
     }
 
-    Remove-Item -LiteralPath $properties
-    $failed = $false
-    try { $null = & $helper } catch { $failed = $true }
-    if (-not $failed -or (Get-FileHash -LiteralPath $keystore -Algorithm SHA256).Hash -ne $keystoreHash) {
-        throw 'The signing script must stop without changing the keystore if the properties file is missing.'
+    # Inherit from the user-only test directory so an ACL reset would be visible.
+    foreach ($path in @($keystore, $properties)) {
+        $acl = [IO.File]::GetAccessControl($path, [Security.AccessControl.AccessControlSections]::Access)
+        $acl.SetAccessRuleProtection($false, $true)
+        [IO.File]::SetAccessControl($path, $acl)
     }
-    Write-Output 'Signing checks passed. Only the current user has access to the new files. A second run left both files unchanged. Without the properties file, the script stopped and kept the keystore.'
+    $verified = @(& $helper -VerifyOnly)
+    if (($verified -join "`n") -ne ($output -join "`n") -or
+        (Get-FileHash -LiteralPath $keystore -Algorithm SHA256).Hash -ne $keystoreHash -or
+        (Get-FileHash -LiteralPath $properties -Algorithm SHA256).Hash -ne $propertiesHash -or
+        (Get-Acl -LiteralPath $keystore).AreAccessRulesProtected -or
+        (Get-Acl -LiteralPath $properties).AreAccessRulesProtected) {
+        throw 'Read-only verification changed the fingerprint, files or permissions.'
+    }
+
+    Remove-Item -LiteralPath $properties
+    foreach ($verifyOnly in @($true, $false)) {
+        $failed = $false
+        try { $null = & $helper -VerifyOnly:$verifyOnly } catch { $failed = $true }
+        if (-not $failed -or (Test-Path -LiteralPath $properties) -or
+            (Get-FileHash -LiteralPath $keystore -Algorithm SHA256).Hash -ne $keystoreHash) {
+            throw 'An incomplete signing pair must not be replaced or changed.'
+        }
+    }
+    Write-Output 'Signing checks passed: explicit setup, protected files, read-only verification, empty and incomplete profiles.'
 } finally {
     $env:USERPROFILE = $originalProfile
     Remove-Item -LiteralPath $testProfile -Recurse -Force -ErrorAction SilentlyContinue
