@@ -1,6 +1,11 @@
 # DERMINAL handoff, 2026-12-22
 
-**Built locally:** 1.3.0+8. It has not been installed anywhere. Windows and the phone still run 1.2.3+7 (Android version code 7).
+**Deployed:** Windows and the phone both run 1.3.1+9. Do not use 1.3.0 on Windows. Its terminal ignores typed letters, numbers and symbols.
+
+## What's in 1.3.1
+
+- Typing works in Windows terminals again. 1.3.0 opened its text connection without a view ID, so the Windows engine rejected it.
+- Letters typed faster than the app can clear the platform's text no longer repeat.
 
 ## What's in 1.3.0
 
@@ -15,12 +20,14 @@ See the [release notes](../releases/CHANGELOG.md), [architecture](ARCHITECTURE.m
 
 ## Verification
 
-**Local release `ea2c07a` (`release/1.3.0`), not deployed:**
+**Local release `9d1c7a6` (`release/1.3.1`):**
 
-- `flutter test --concurrency=2` exited 0, 389 passed, 0 failed. `flutter analyze` found no issues. `dart format` checked 76 files in `lib` and `test`, 0 changed.
+- Windows: installed in place over 1.3.0+8. The app reported 1.3.1+9. The host and hook reported 1.3.1.0. The window opened and the host responded.
+- Android: `adb install -r` succeeded over 1.3.0+8 with DERMINAL in the background. Android reported 1.3.1, version code 9. The installed base APK's SHA-256 matched the release APK.
+- Typing: a test build ran the real terminal pane on the Windows engine without a host. Posted key messages arrived once each, in order, at normal speed, in a burst and after the window lost and regained focus.
+- `flutter test --concurrency=2` exited 0, 391 passed, 0 failed. `flutter analyze` found no issues.
 - `dotnet test tests/Derminal.Host.Tests -c Release` exited 0, 175 passed, 0 failed, 0 skipped.
-- `scripts/test-release.ps1` and `scripts/build-release.ps1` both exited 0 for 1.3.0+8.
-- All three packages matched `SHA256SUMS.txt`. The portable ZIP and APK passed archive integrity checks. The APK reported version 1.3.0, code 8, and verified against the expected release certificate. The Windows installer reported 1.3.0 and was unsigned.
+- `scripts/test-release.ps1` and `scripts/build-release.ps1` both exited 0 for 1.3.1+9. All three packages matched `SHA256SUMS.txt`. The APK verified against the expected release certificate. The Windows installer was unsigned.
 
 **Windows profile: the 4.2 ms target was not met.** At `cc0b96c`, the app ran unfocused without installation, with a fake host, split panes and no renderer instrumentation. A frame missed the target if either build or raster took more than 4.2 ms.
 
@@ -35,14 +42,15 @@ Use the matching set in `releases/`. [Verify the hashes and signatures](../relea
 
 - `DERMINAL-Setup-Windows-x64.exe`
 - `DERMINAL-Portable-Windows-x64.zip`
-- `DERMINAL-Android.apk` (version 1.3.0, code 8)
+- `DERMINAL-Android.apk` (version 1.3.1, code 9)
 - `SHA256SUMS.txt`
 
 ### Rollback copies
 
 Earlier packages and manifests under `releases/staging/`:
 
-- `previous-1.2.3+7/` (the version installed now)
+- `previous-1.3.0+8/` (typing does not work on Windows)
+- `previous-1.2.3+7/`
 - `previous-1.2.2+6-0087276bc0084d7b9d28b2f97cfff176/`
 - `previous-1.2.1+5-117201e23daf4196b340563072168dc4/`
 - `previous-1.2.1+4-5b0a3df928524a6798601e293b5e3ca8/`
@@ -91,8 +99,8 @@ Compare the APK signer's public certificate SHA-256 digest with this fingerprint
 
 ## Not tested
 
-- A real 1.3.0 install, upgrade or uninstall, including the prompts.
+- The Windows installer's prompts, and uninstalling.
 - Real Claude conversations, including whether an open Claude window picks up a new name before you resume it.
 - A real Tailscale connection.
-- A real phone, including gestures, the status bar, screen lock, screenshot blocking and frame times.
+- App behavior on the updated phone, including gestures, the status bar, screen lock, screenshot blocking and frame times.
 - The Windows system tray, IME, emoji panel and voice typing.

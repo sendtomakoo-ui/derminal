@@ -4,7 +4,7 @@ Use a trusted local build. Get `SHA256SUMS.txt` from a trusted source. Compare e
 
 ## Update to 1.3.0
 
-Check the [1.3.0+8 build status](../docs/STATUS.md#verification) first. Older packages use the same filenames.
+Install 1.3.1 or later. Typing does not work in 1.3.0 on Windows. Check the [1.3.1+9 build status](../docs/STATUS.md#verification) first. Older packages use the same filenames.
 
 **Update Windows and the phone before changing a synced theme.** Version 1.2.3 can overwrite a device's terminal text size when it receives a theme. With both apps on 1.3.0, each device keeps its own size.
 
